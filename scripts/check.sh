@@ -58,23 +58,23 @@ esac
 LAUNCHER
 chmod +x "$runtime/scripts/screen-reader-lab"
 
-[[ "$("$work/probe" "$runtime" setup)" = screen-recording ]]
-[[ "$("$work/probe" "$runtime" authorize screen-recording)" = verified ]]
+[[ "$("$work/probe" "$runtime" setup)" = screen-recording ]] || exit 1
+[[ "$("$work/probe" "$runtime" authorize screen-recording)" = verified ]] || exit 1
 if "$work/probe" "$runtime" verify 2>"$work/error"; then
   echo 'The app accepted a response for another operation.' >&2
   exit 1
 fi
-[[ "$(cat "$work/error")" = runtime_unavailable ]]
-[[ "$(SCENARIO=approved "$work/probe" "$runtime" connect)" = $'pairing\nconnected' ]]
+[[ "$(cat "$work/error")" = runtime_unavailable ]] || exit 1
+[[ "$(SCENARIO=approved "$work/probe" "$runtime" connect)" = $'pairing\nconnected' ]] || exit 1
 for scenario in denied expired wrong-origin cursor-only; do
   if SCENARIO=$scenario "$work/probe" "$runtime" connect >"$work/output" 2>"$work/error"; then
     echo "The app accepted an invalid connection ($scenario)." >&2
     exit 1
   fi
   case "$scenario" in
-    denied) [[ "$(cat "$work/output")" = pairing && "$(cat "$work/error")" = pairing_denied ]] ;;
-    expired) [[ ! -s "$work/output" && "$(cat "$work/error")" = pairing_expired ]] ;;
-    *) [[ ! -s "$work/output" && "$(cat "$work/error")" = runtime_unavailable ]] ;;
+    denied) [[ "$(cat "$work/output")" = pairing && "$(cat "$work/error")" = pairing_denied ]] || exit 1 ;;
+    expired) [[ ! -s "$work/output" && "$(cat "$work/error")" = pairing_expired ]] || exit 1 ;;
+    *) [[ ! -s "$work/output" && "$(cat "$work/error")" = runtime_unavailable ]] || exit 1 ;;
   esac
 done
 echo 'Setup and pairing passed with a simulated runtime.'

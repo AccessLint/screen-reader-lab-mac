@@ -11,9 +11,9 @@ umask 077
 cd "$(dirname "$0")/../.build"
 app="$PWD/Screen Reader Lab.app"
 plist="$app/Contents/Info.plist"
-[[ "$(plutil -extract CFBundleIdentifier raw -o - "$plist")" = com.accesslint.screenreaderlab.mac ]]
-[[ "$(plutil -extract CFBundleShortVersionString raw -o - "$plist")" = "$MARKETING_VERSION" ]]
-[[ "$(plutil -extract CFBundleVersion raw -o - "$plist")" = "$BUILD_NUMBER" ]]
+[[ "$(plutil -extract CFBundleIdentifier raw -o - "$plist")" = com.accesslint.screenreaderlab.mac ]] || exit 1
+[[ "$(plutil -extract CFBundleShortVersionString raw -o - "$plist")" = "$MARKETING_VERSION" ]] || exit 1
+[[ "$(plutil -extract CFBundleVersion raw -o - "$plist")" = "$BUILD_NUMBER" ]] || exit 1
 
 work=$(mktemp -d)
 keychain="$work/release.keychain-db"
