@@ -33,16 +33,34 @@ private enum Permission: String, Decodable {
     }
 }
 
-private enum Operation {
-    case setup, verify
+private enum Operation: Equatable {
+    case setup, verify, connect
     case authorize(Permission)
 
     var arguments: [String] {
         switch self {
         case .setup: ["setup"]
         case .verify: ["verify"]
+        case .connect: ["connect"]
         case .authorize(let permission): ["authorize", permission.rawValue]
         }
+    }
+}
+
+private struct Pairing {
+    static let approvalURL = URL(string: "https://app.accesslint.com/settings/voiceover_workers")!
+    let userCode: String
+    let expiresAt: Date
+
+    init(userCode: String?, expiresAt: Int64?, verificationURL: String?) throws {
+        guard let userCode, userCode.wholeMatch(of: /[A-Z0-9]{8}/) != nil,
+            let expiresAt, verificationURL == Self.approvalURL.absoluteString
+        else { throw SetupFailure.runtimeUnavailable }
+        self.userCode = userCode
+        self.expiresAt = Date(timeIntervalSince1970: Double(expiresAt) / 1000)
+        let remaining = self.expiresAt.timeIntervalSinceNow
+        guard remaining > 0 else { throw SetupFailure.pairingExpired }
+        guard remaining <= 605 else { throw SetupFailure.runtimeUnavailable }
     }
 }
 
@@ -62,6 +80,12 @@ private enum SetupFailure: String, Error, Decodable {
     case safariUnavailable = "safari_unavailable"
     case preparationFailed = "preparation_failed"
     case permissionCheckFailed = "permission_check_failed"
+    case pairingDenied = "pairing_denied"
+    case pairingExpired = "pairing_expired"
+    case pairingRevoked = "pairing_revoked"
+    case pairingFailed = "pairing_failed"
+    case serviceStartFailed = "service_start_failed"
+    case connectionUnconfirmed = "connection_unconfirmed"
 
     var guidance: String {
         switch self {
@@ -87,6 +111,18 @@ private enum SetupFailure: String, Error, Decodable {
             "Quit Safari on the virtual Mac, then try again."
         case .permissionCheckFailed:
             "On the virtual Mac, turn on VoiceOver and check its permissions."
+        case .pairingDenied:
+            "AccessLint denied the request. Try again to get a new verification code."
+        case .pairingExpired:
+            "The verification code expired. Try again to get a new code."
+        case .pairingRevoked:
+            "This Mac has a previous registration. Check its connection in AccessLint before pairing again."
+        case .pairingFailed:
+            "Check your internet connection and try again. If AccessLint shows a tunnel error, choose Retry provisioning there first."
+        case .serviceStartFailed:
+            "AccessLint approved this Mac. Sign in to the virtual Mac and try starting the service again."
+        case .connectionUnconfirmed:
+            "AccessLint couldn’t reach this Mac. Check your internet connection and keep the virtual Mac signed in."
         }
     }
 }
@@ -132,7 +168,17 @@ private struct Runtime {
     }
 
     enum Step: String, Decodable {
-        case creating, starting, installing, checking
+        case creating, starting, installing, checking, pairing, provisioning, connecting
+    }
+
+    enum Update {
+        case progress(Step, Int?)
+        case pairing(Pairing)
+    }
+
+    enum Outcome {
+        case permissionRequired(Permission)
+        case verified, connected
     }
 
     private struct Event: Decodable {
@@ -144,27 +190,36 @@ private struct Runtime {
         let diskPercent: Int?
         let permission: Permission?
         let cursorVerified: Bool?
+        let userCode: String?
+        let expiresAt: Int64?
+        let verificationURL: String?
+        let connected: Bool?
         let code: SetupFailure?
     }
 
     @concurrent
     func run(
         _ operation: Operation,
-        progress: @MainActor @Sendable (Step, Int?, Process) -> Void = { _, _, _ in }
+        update: @MainActor @Sendable (Update, Process) -> Void
     )
-        async throws -> Permission?
+        async throws -> Outcome
     {
         let decoder = JSONDecoder()
         let id = UUID().uuidString
         let process = Process()
         let output = Pipe()
-        process.executableURL = root.appending(path: "scripts/voiceover-hosted")
-        process.arguments = ["--jsonl", "1", id] + operation.arguments + ["--preview"]
+        process.executableURL = root.appending(path: "scripts/screen-reader-lab")
+        process.arguments = ["hosted", "--jsonl", "1", id] + operation.arguments + ["--preview"]
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
         try process.run()
+        defer {
+            if process.isRunning { kill(process.processIdentifier, SIGUSR1) }
+        }
         var terminal: Event?
+        var step: Step?
+        var receivedCode = false
         var line = Data()
         for try await byte in output.fileHandleForReading.bytes {
             guard terminal == nil, line.count < 4096 else { throw SetupFailure.runtimeUnavailable }
@@ -177,15 +232,32 @@ private struct Runtime {
             guard event.version == 1, event.operationId == id,
                 event.targetId == "accesslint-voiceover-hosted"
             else { throw SetupFailure.runtimeUnavailable }
-            if event.type == "progress", let step = event.step {
+            switch event.type {
+            case "progress":
+                guard let next = event.step else { throw SetupFailure.runtimeUnavailable }
                 if let percent = event.diskPercent,
-                    step != .creating || !(0...100).contains(percent)
+                    next != .creating || !(0...100).contains(percent)
                 {
                     throw SetupFailure.runtimeUnavailable
                 }
-                await progress(step, event.diskPercent, process)
-            } else {
+                if [.pairing, .provisioning, .connecting].contains(next), operation != .connect {
+                    throw SetupFailure.runtimeUnavailable
+                }
+                step = next
+                await update(.progress(next, event.diskPercent), process)
+            case "pairing":
+                guard operation == .connect, step == .pairing, !receivedCode else {
+                    throw SetupFailure.runtimeUnavailable
+                }
+                let pairing = try Pairing(
+                    userCode: event.userCode, expiresAt: event.expiresAt,
+                    verificationURL: event.verificationURL)
+                receivedCode = true
+                await update(.pairing(pairing), process)
+            case "permissionRequired", "completed", "failed":
                 terminal = event
+            default:
+                throw SetupFailure.runtimeUnavailable
             }
         }
         process.waitUntilExit()
@@ -199,9 +271,15 @@ private struct Runtime {
         switch result.type {
         case "permissionRequired":
             guard let permission = result.permission else { throw SetupFailure.runtimeUnavailable }
-            return permission
-        case "completed" where result.cursorVerified == true && result.permission == nil:
-            return nil
+            return .permissionRequired(permission)
+        case "completed" where result.permission == nil:
+            if operation == .connect, step == .connecting, result.connected == true {
+                return .connected
+            }
+            if operation != .connect, result.cursorVerified == true {
+                return .verified
+            }
+            throw SetupFailure.runtimeUnavailable
         default:
             throw SetupFailure.runtimeUnavailable
         }
@@ -233,6 +311,110 @@ private struct Runtime {
     }
 
     @MainActor
+    private final class PairingPanel: NSPanel {
+        private let pairing: Pairing
+        private let code = NSTextField(labelWithString: "")
+        private let expiry = NSTextField(labelWithString: "")
+        private let copyButton = NSButton(title: "Copy", target: nil, action: nil)
+        private let openButton = NSButton(title: "Open AccessLint", target: nil, action: nil)
+        private var copiedChange: Int?
+        private var expiration: Task<Void, Never>?
+
+        init(_ pairing: Pairing, cancel: NSButton) {
+            self.pairing = pairing
+            super.init(
+                contentRect: .zero, styleMask: [.titled, .miniaturizable], backing: .buffered,
+                defer: false)
+            title = "Connect to AccessLint"
+            hidesOnDeactivate = false
+            let instructions = NSTextField(
+                wrappingLabelWithString:
+                    "Enter this code in AccessLint. Choose a workspace, name this Mac, and approve the websites you want to test."
+            )
+            let width: CGFloat = 390
+            instructions.preferredMaxLayoutWidth = width
+            instructions.widthAnchor.constraint(equalToConstant: width).isActive = true
+            code.stringValue = pairing.userCode
+            code.font = .monospacedSystemFont(ofSize: 26, weight: .medium)
+            code.setAccessibilityLabel("Verification code")
+            code.setAccessibilityValue(pairing.userCode.map(String.init).joined(separator: " "))
+            copyButton.target = self
+            copyButton.action = #selector(copyCode)
+            copyButton.keyEquivalent = "c"
+            copyButton.setAccessibilityLabel("Copy verification code")
+            expiry.stringValue =
+                "Expires at \(pairing.expiresAt.formatted(date: .omitted, time: .standard))"
+            expiry.textColor = .secondaryLabelColor
+            openButton.target = self
+            openButton.action = #selector(openAccessLint)
+            openButton.keyEquivalent = "\r"
+            let close = NSButton(title: "Cancel", target: cancel.target, action: cancel.action)
+            close.keyEquivalent = "\u{1b}"
+            let row = NSStackView(views: [code, copyButton])
+            let actions = NSStackView(views: [NSView(), close, openButton])
+            let stack = NSStackView(views: [instructions, row, expiry, actions])
+            actions.widthAnchor.constraint(equalTo: instructions.widthAnchor).isActive = true
+            stack.orientation = .vertical
+            stack.alignment = .leading
+            stack.spacing = 12
+            stack.edgeInsets = NSEdgeInsets(top: 20, left: 20, bottom: 20, right: 20)
+            contentView = stack
+            setContentSize(NSSize(width: width + 40, height: stack.fittingSize.height))
+            center()
+            expiration = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(max(0, pairing.expiresAt.timeIntervalSinceNow)))
+                guard !Task.isCancelled else { return }
+                self?.expire()
+            }
+        }
+
+        @objc private func copyCode() {
+            guard pairing.expiresAt > Date.now else { return expire() }
+            let clipboard = NSPasteboard.general
+            clipboard.prepareForNewContents(with: .currentHostOnly)
+            if clipboard.setString(pairing.userCode, forType: .string) {
+                copiedChange = clipboard.changeCount
+                copyButton.title = "Copied"
+                NSAccessibility.post(
+                    element: self, notification: .announcementRequested,
+                    userInfo: [
+                        .announcement: "Verification code copied",
+                        .priority: NSAccessibilityPriorityLevel.medium.rawValue,
+                    ])
+            }
+        }
+
+        @objc private func openAccessLint() {
+            guard pairing.expiresAt > Date.now else { return expire() }
+            if !NSWorkspace.shared.open(Pairing.approvalURL) {
+                expiry.stringValue = "Visit app.accesslint.com → Settings → Connect a Mac."
+            }
+        }
+
+        private func clearClipboard() {
+            if let copiedChange, NSPasteboard.general.changeCount == copiedChange {
+                NSPasteboard.general.clearContents()
+            }
+            copiedChange = nil
+        }
+
+        private func expire() {
+            clearClipboard()
+            code.stringValue = ""
+            code.setAccessibilityValue("")
+            copyButton.isEnabled = false
+            openButton.isEnabled = false
+            expiry.stringValue = "This code has expired."
+        }
+
+        func dismiss() {
+            expiration?.cancel()
+            clearClipboard()
+            orderOut(nil)
+        }
+    }
+
+    @MainActor
     private final class SetupPanel: NSPanel {
         private let indicator = NSProgressIndicator()
         private let amount = NSTextField(labelWithString: "")
@@ -240,6 +422,7 @@ private struct Runtime {
         private let imageSize: Runtime.ImageSize?
         private let cancelButton = NSButton(title: "Cancel", target: nil, action: nil)
         private var launcher: Process?
+        private var approval: PairingPanel?
         private(set) var cancelRequested = false
 
         init(imageSize: Runtime.ImageSize?) {
@@ -269,12 +452,33 @@ private struct Runtime {
             center()
         }
 
-        func update(_ step: Runtime.Step, diskPercent: Int?, process: Process) {
+        func dismiss() {
+            approval?.dismiss()
+            orderOut(nil)
+        }
+
+        func update(_ update: Runtime.Update, process: Process) {
             if launcher == nil {
                 launcher = process
                 if cancelRequested { interruptLauncher() }
             }
             guard !cancelRequested else { return }
+            switch update {
+            case .pairing(let pairing):
+                orderOut(nil)
+                approval = PairingPanel(pairing, cancel: cancelButton)
+                approval?.makeKeyAndOrderFront(nil)
+            case .progress(let step, let diskPercent):
+                if let approval {
+                    approval.dismiss()
+                    self.approval = nil
+                    makeKeyAndOrderFront(nil)
+                }
+                showProgress(step, diskPercent: diskPercent)
+            }
+        }
+
+        private func showProgress(_ step: Runtime.Step, diskPercent: Int?) {
             if let diskPercent {
                 if indicator.isIndeterminate {
                     indicator.stopAnimation(nil)
@@ -304,11 +508,18 @@ private struct Runtime {
                 case .starting: "Starting the virtual Mac…"
                 case .installing: "Installing VoiceOver tools…"
                 case .checking: "Checking permissions…"
+                case .pairing: "Requesting a verification code…"
+                case .provisioning: "Mac approved. Setting up the connection…"
+                case .connecting: "Checking the connection to AccessLint…"
                 }
+            if step == .provisioning || step == .connecting {
+                cancelButton.title = "Stop Waiting"
+            }
         }
 
         @objc private func cancelSetup() {
             cancelRequested = true
+            approval?.dismiss()
             cancelButton.isEnabled = false
             title = "Canceling setup…"
             interruptLauncher()
@@ -329,7 +540,14 @@ private enum HostedSetup {
         static func main() async {
             do {
                 let (runtime, operation) = try probe()
-                print(try await runtime.run(operation)?.rawValue ?? "verified")
+                let outcome = try await runtime.run(operation) { update, _ in
+                    if case .pairing = update { print("pairing") }
+                }
+                switch outcome {
+                case .permissionRequired(let permission): print(permission.rawValue)
+                case .verified: print("verified")
+                case .connected: print("connected")
+                }
             } catch {
                 let failure = error as? SetupFailure ?? .runtimeUnavailable
                 FileHandle.standardError.write(Data((failure.rawValue + "\n").utf8))
@@ -347,6 +565,7 @@ private enum HostedSetup {
             switch arguments.popFirst() {
             case "setup": operation = .setup
             case "verify": operation = .verify
+            case "connect": operation = .connect
             case "authorize":
                 guard let name = arguments.popFirst(), let permission = Permission(rawValue: name)
                 else { throw SetupFailure.invalidArguments }
@@ -408,8 +627,36 @@ private enum HostedSetup {
                 let size =
                     runtime.imageSize?.downloadDescription ?? "The download is tens of gigabytes."
                 guard await confirmDownload(size) else { return }
-                var operation = Operation.setup
-                while let permission = try await run(runtime, operation) {
+                try await finishSetup(runtime)
+            } catch SetupFailure.cancelled {
+                ask("Setup canceled", SetupFailure.cancelled.guidance, "Close")
+            } catch {
+                let failure = error as? SetupFailure ?? .runtimeUnavailable
+                ask("Couldn’t finish setup", failure.guidance, "Close")
+            }
+        }
+
+        private static func finishSetup(_ runtime: Runtime) async throws {
+            var operation = Operation.setup
+            while true {
+                let outcome: Runtime.Outcome
+                do {
+                    outcome = try await run(runtime, operation)
+                } catch SetupFailure.serviceNotPaused where operation == .setup {
+                    guard
+                        ask(
+                            "Check the existing connection?",
+                            "A service is already configured on this virtual Mac. Check whether AccessLint can reach it.",
+                            "Check Connection", "Cancel") == .alertFirstButtonReturn
+                    else { return }
+                    operation = .connect
+                    continue
+                } catch let failure as SetupFailure where operation == .connect {
+                    guard retryPairing(failure) else { return }
+                    continue
+                }
+                switch outcome {
+                case .permissionRequired(let permission):
                     let request =
                         permission == .appleScript ? "Open VoiceOver Utility" : "Request Access"
                     switch ask(
@@ -419,25 +666,60 @@ private enum HostedSetup {
                     case .alertSecondButtonReturn: operation = .verify
                     default: return
                     }
+                case .verified:
+                    guard
+                        ask(
+                            "Connect this Mac to AccessLint?",
+                            "VoiceOver is ready. Connect to let AccessLint run tests and show live previews on websites you approve.",
+                            "Connect to AccessLint", "Not Now") == .alertFirstButtonReturn
+                    else { return }
+                    operation = .connect
+                case .connected:
+                    if ask(
+                        "Connected to AccessLint",
+                        "Keep this Mac awake and the virtual Mac signed in. The service keeps running when you close setup.",
+                        "Done", "Manage Websites") == .alertSecondButtonReturn
+                    {
+                        NSWorkspace.shared.open(Pairing.approvalURL)
+                    }
+                    return
                 }
-                ask("VoiceOver is ready", "Pair with AccessLint to start testing.", "Done")
-            } catch SetupFailure.cancelled {
-                ask("Setup canceled", SetupFailure.cancelled.guidance, "Close")
-            } catch {
-                let failure = error as? SetupFailure ?? .runtimeUnavailable
-                ask("Couldn’t finish setup", failure.guidance, "Close")
+            }
+        }
+
+        private static func retryPairing(_ failure: SetupFailure) -> Bool {
+            switch failure {
+            case .cancelled:
+                return false
+            case .pairingRevoked:
+                if ask("Check this Mac in AccessLint", failure.guidance, "Open AccessLint", "Close")
+                    == .alertFirstButtonReturn
+                {
+                    NSWorkspace.shared.open(Pairing.approvalURL)
+                }
+                return false
+            case .pairingDenied, .pairingExpired:
+                return ask("Mac approval required", failure.guidance, "Try Again", "Cancel")
+                    == .alertFirstButtonReturn
+            case .connectionUnconfirmed:
+                return ask("Connection unconfirmed", failure.guidance, "Check Again", "Close")
+                    == .alertFirstButtonReturn
+            default:
+                return ask(
+                    "Couldn’t connect to AccessLint", failure.guidance, "Try Again", "Cancel")
+                    == .alertFirstButtonReturn
             }
         }
 
         private static func run(_ runtime: Runtime, _ operation: Operation) async throws
-            -> Permission?
+            -> Runtime.Outcome
         {
             let panel = SetupPanel(imageSize: runtime.imageSize)
             panel.makeKeyAndOrderFront(nil)
-            defer { panel.orderOut(nil) }
-            let permission = try await runtime.run(operation, progress: panel.update)
+            defer { panel.dismiss() }
+            let outcome = try await runtime.run(operation, update: panel.update)
             if panel.cancelRequested { throw SetupFailure.cancelled }
-            return permission
+            return outcome
         }
     #endif
 }

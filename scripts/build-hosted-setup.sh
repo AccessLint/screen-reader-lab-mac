@@ -49,8 +49,12 @@ mkdir -p "$contents/MacOS" "$runtime"
   echo "Expected hosted runtime interface version 1." >&2
   exit 1
 }
-[[ -x "$runtime/scripts/voiceover-hosted" ]] || {
-  echo "Missing hosted runtime launcher." >&2
+[[ "$(plutil -extract supportsPairing raw -expect bool -o - "$runtime/release.json")" = true ]] || {
+  echo "Use a hosted runtime that supports in-app pairing." >&2
+  exit 1
+}
+[[ -x "$runtime/scripts/screen-reader-lab" && -f "$runtime/host/hosted.sh" ]] || {
+  echo "Missing Screen Reader Lab CLI in the hosted runtime." >&2
   exit 1
 }
 

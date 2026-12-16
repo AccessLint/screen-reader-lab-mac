@@ -16,7 +16,7 @@ The check type-checks the app and runs its client with a simulated launcher. It 
 
 ## Build the test app
 
-Obtain the hosted runtime artifact from a trusted Screenreaders build. The VoiceOver MCP workflow produces the following pair for Apple silicon.
+Obtain the hosted runtime artifact from a trusted build of the [Screen Reader Lab Runtime workflow](https://github.com/AccessLint/screenreaders/actions/workflows/screen-reader-lab-runtime.yml). It produces the following pair for Apple silicon.
 
 - `screen-reader-lab-hosted-runtime-darwin-arm64.zip`
 - `screen-reader-lab-hosted-runtime-darwin-arm64.zip.sha256`
@@ -28,13 +28,19 @@ Keep both files in the same directory. Pass that directory to the build script, 
 open ".build/Screen Reader Lab Setup.app"
 ```
 
-The script checks the ZIP checksum, requires interface version 1, embeds the runtime and signs the app ad hoc. It also writes `.build/screen-reader-lab-setup-test-arm64.zip` and a checksum. These are development builds for local testing. Build products and runtime archives stay outside Git.
+The script checks the ZIP checksum, requires interface version 1 with in-app pairing support, embeds the runtime and signs the app ad hoc. The app runs `scripts/screen-reader-lab hosted` from the embedded runtime. The build also writes `.build/screen-reader-lab-setup-test-arm64.zip` and a checksum. These are development builds for local testing. Build products and runtime archives stay outside Git.
 
 ## Try setup
 
 Opening the app displays the download prompt. **Download** starts real setup. The runtime reuses its verified hosted virtual Mac or creates one from the pinned macOS image. A fresh download is about 32 GB. **Cancel** or Escape stops setup. An interrupted download may restart.
 
-Approve access inside the virtual Mac. The app verifies VoiceOver and Screen Recording. Pairing with AccessLint is a separate step described in the runtime archive’s `README.md`.
+Approve access inside the virtual Mac. Once the app verifies VoiceOver and Screen Recording, choose **Connect to AccessLint**.
+
+1. Choose **Copy**, then **Open AccessLint**. Sign in and enter the eight-character code before the displayed expiry time. Keep the code out of chat.
+2. Choose a workspace, name the Mac, and allow the websites you want to test. Choose **Approve Mac**. If you deny the request or the code expires, choose **Try Again** in the app for a new code.
+3. Wait for **Connected to AccessLint**. The app starts the guest service and checks that the tunnel is reachable. **Check Again** retries an unconfirmed connection without registering another Mac.
+
+The enrollment credential stays in the virtual Mac. Closing setup leaves the service running. Keep the host awake and the guest signed in. Choose **Manage Websites** to change site approvals or disconnect in AccessLint.
 
 ## Test app updates
 

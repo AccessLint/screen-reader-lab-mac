@@ -13,9 +13,11 @@ xcrun swiftc -parse-as-library -swift-version 6 -warnings-as-errors -D PROBE "$s
 runtime="$work/Test Runtime"
 mkdir -p "$runtime/scripts"
 echo '{"interfaceVersion":1}' > "$runtime/release.json"
-cat > "$runtime/scripts/voiceover-hosted" <<'LAUNCHER'
+cat > "$runtime/scripts/screen-reader-lab" <<'LAUNCHER'
 #!/bin/bash
 set -eu
+[[ $1 = hosted ]] || exit 2
+shift
 [[ $1 = --jsonl && $2 = 1 && ${!#} = --preview && ! -t 0 ]] || exit 2
 event() {
   printf '{"version":1,"operationId":"%s","targetId":"accesslint-voiceover-hosted",%s}\n' "$id" "$1"
@@ -34,9 +36,27 @@ case "$4" in
     id=unrelated
     event '"type":"completed","cursorVerified":true'
     ;;
+  connect)
+    event '"type":"progress","step":"pairing"'
+    approval=https://app.accesslint.com/settings/voiceover_workers
+    expires=$(( ($(date +%s) + 300) * 1000 ))
+    case "$SCENARIO" in
+      wrong-origin) approval=https://app.accesslint.com.example.org/settings/voiceover_workers ;;
+      expired) expires=1000 ;;
+      cursor-only) event '"type":"completed","cursorVerified":true'; exit ;;
+    esac
+    event "\"type\":\"pairing\",\"userCode\":\"ABCD1234\",\"expiresAt\":$expires,\"verificationURL\":\"$approval\""
+    if [[ $SCENARIO = denied ]]; then
+      event '"type":"failed","code":"pairing_denied"'
+      exit 1
+    fi
+    event '"type":"progress","step":"provisioning"'
+    event '"type":"progress","step":"connecting"'
+    event '"type":"completed","connected":true'
+    ;;
 esac
 LAUNCHER
-chmod +x "$runtime/scripts/voiceover-hosted"
+chmod +x "$runtime/scripts/screen-reader-lab"
 
 [[ "$("$work/probe" "$runtime" setup)" = screen-recording ]]
 [[ "$("$work/probe" "$runtime" authorize screen-recording)" = verified ]]
@@ -45,4 +65,16 @@ if "$work/probe" "$runtime" verify 2>"$work/error"; then
   exit 1
 fi
 [[ "$(cat "$work/error")" = runtime_unavailable ]]
-echo 'Setup client passed with a simulated runtime.'
+[[ "$(SCENARIO=approved "$work/probe" "$runtime" connect)" = $'pairing\nconnected' ]]
+for scenario in denied expired wrong-origin cursor-only; do
+  if SCENARIO=$scenario "$work/probe" "$runtime" connect >"$work/output" 2>"$work/error"; then
+    echo "The app accepted an invalid connection ($scenario)." >&2
+    exit 1
+  fi
+  case "$scenario" in
+    denied) [[ "$(cat "$work/output")" = pairing && "$(cat "$work/error")" = pairing_denied ]] ;;
+    expired) [[ ! -s "$work/output" && "$(cat "$work/error")" = pairing_expired ]] ;;
+    *) [[ ! -s "$work/output" && "$(cat "$work/error")" = runtime_unavailable ]] ;;
+  esac
+done
+echo 'Setup and pairing passed with a simulated runtime.'
