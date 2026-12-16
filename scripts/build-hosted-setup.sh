@@ -58,6 +58,7 @@ mkdir -p "$contents/MacOS" "$runtime"
 mkdir -p "$contents/Frameworks"
 ditto "$staging/sparkle/Sparkle.framework" "$contents/Frameworks/Sparkle.framework"
 cp "$staging/sparkle/LICENSE" "$contents/Resources/Sparkle-LICENSE.txt"
+cp "$root/LICENSE" "$contents/Resources/LICENSE.txt"
 xcrun swiftc -parse-as-library -swift-version 6 -F "$contents/Frameworks" -framework Sparkle \
   -Xlinker -rpath -Xlinker @executable_path/../Frameworks \
   "$root/Sources/HostedSetup.swift" -o "$contents/MacOS/HostedSetup"

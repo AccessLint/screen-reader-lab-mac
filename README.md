@@ -62,3 +62,7 @@ cp .build/screen-reader-lab-setup-test-2-arm64.zip .build/updates/
 Serve the generated `appcast.xml` and ZIP together at the configured HTTPS location. Open the app from the first ZIP and choose **Check for Updates…**. Sparkle verifies the signed feed, its bundle identifier and the archive signature before extraction. Keep the same signing key for future ZIPs.
 
 These test builds use ad hoc signing. Before public distribution, use [Developer ID signing for nested components](https://sparkle-project.org/documentation/sandboxing/#code-signing), notarize the app and [generate the feed](https://sparkle-project.org/documentation/publishing/) from the final signed archives.
+
+## License
+
+Screen Reader Lab for Mac is available under the [MIT License](LICENSE). Bundled dependencies retain their own licenses.
