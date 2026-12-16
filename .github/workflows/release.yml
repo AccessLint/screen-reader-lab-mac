@@ -46,7 +46,7 @@ jobs:
         run: |
           set -euo pipefail
           revision=$(plutil -extract revision raw -o - runtime.lock.json)
-          base="https://github.com/AccessLint/screenreaders/releases/download/screen-reader-lab-runtime-$revision"
+          base="https://github.com/AccessLint/screen-reader-lab/releases/download/screen-reader-lab-runtime-$revision"
           archive=screen-reader-lab-hosted-runtime-darwin-arm64.zip
           mkdir -p .build/runtime
           for file in "$archive" "$archive.sha256"; do

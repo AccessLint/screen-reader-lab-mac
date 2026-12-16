@@ -1,6 +1,6 @@
 # Screen Reader Lab for Mac
 
-This repo contains the native setup app, its Swift client for the hosted runtime and build and release scripts. [AccessLint/screenreaders](https://github.com/AccessLint/screenreaders) owns the runtime, including Tart, VM lifecycle, guest workers, permission checks and the tunnel. The app consumes a versioned runtime ZIP. You can build it without another checkout.
+This repo contains the native setup app, its Swift client for the hosted runtime and build and release scripts. [AccessLint/screen-reader-lab](https://github.com/AccessLint/screen-reader-lab) owns the runtime, including Tart, VM lifecycle, guest workers, permission checks and the tunnel. The app consumes a versioned runtime ZIP. You can build it without another checkout.
 
 ## Run the client check
 
@@ -16,7 +16,7 @@ The check type-checks the app and runs its client with a simulated launcher. It 
 
 ## Build the test app
 
-Obtain the hosted runtime artifact from a trusted build of the [Screen Reader Lab Runtime workflow](https://github.com/AccessLint/screenreaders/actions/workflows/screen-reader-lab-runtime.yml). It produces the following pair for Apple silicon.
+Obtain the hosted runtime artifact from a trusted build of the [Screen Reader Lab Runtime workflow](https://github.com/AccessLint/screen-reader-lab/actions/workflows/screen-reader-lab-runtime.yml). It produces the following pair for Apple silicon.
 
 - `screen-reader-lab-hosted-runtime-darwin-arm64.zip`
 - `screen-reader-lab-hosted-runtime-darwin-arm64.zip.sha256`
@@ -85,7 +85,7 @@ The release workflow uses the `mac-signing` environment. Restrict it to `v*` tag
 
 Store all settings except the public key as environment secrets. Use the same Apple identity as the hosted runtime. Preserve the independent production Sparkle key when rotating Apple credentials.
 
-1. For the first release or a runtime change, run [Publish hosted Screen Reader Lab runtime](https://github.com/AccessLint/screenreaders/actions/workflows/publish-hosted-runtime.yml) on `main`. Copy its JSON summary into `runtime.lock.json` at this repo’s root. Review and merge the runtime revision and SHA-256 before tagging. Subsequent app versions can keep the same pin.
+1. For the first release or a runtime change, run [Publish hosted Screen Reader Lab runtime](https://github.com/AccessLint/screen-reader-lab/actions/workflows/publish-hosted-runtime.yml) on `main`. Copy its JSON summary into `runtime.lock.json` at this repo’s root. Review and merge the runtime revision and SHA-256 before tagging. Subsequent app versions can keep the same pin.
 2. Push a new stable `vMAJOR.MINOR.PATCH` tag pointing to a reviewed commit on `main`. Only push a release tag when ready to distribute the app.
 3. Verify the tagged commit and runtime pin before approving [Release Screen Reader Lab for Mac](https://github.com/AccessLint/screen-reader-lab-mac/actions/workflows/release.yml). The workflow uses its run number for `CFBundleVersion`. It signs the app and Sparkle helpers, notarizes and staples the app, and verifies signatures on the final ZIP and appcast.
 4. Test **Check for Updates…** from the previous build. Sparkle reads `appcast.xml` from the latest GitHub Release and downloads a version-specific ZIP. Keep the ZIP, checksum, and signed XML together. Editing the feed after signing invalidates it.
