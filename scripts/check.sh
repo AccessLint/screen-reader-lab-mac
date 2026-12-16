@@ -2,10 +2,12 @@
 set -euo pipefail
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 
-source_file=$(cd "$(dirname "$0")/.." && pwd -P)/Sources/HostedSetup.swift
+root=$(cd "$(dirname "$0")/.." && pwd -P)
+source_file="$root/Sources/HostedSetup.swift"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-xcrun swiftc -parse-as-library -swift-version 6 -warnings-as-errors -typecheck "$source_file"
+"$root/scripts/prepare-sparkle.sh" "$work/sparkle"
+xcrun swiftc -parse-as-library -swift-version 6 -warnings-as-errors -F "$work/sparkle" -typecheck "$source_file"
 xcrun swiftc -parse-as-library -swift-version 6 -warnings-as-errors -D PROBE "$source_file" -o "$work/probe"
 
 runtime="$work/Test Runtime"
