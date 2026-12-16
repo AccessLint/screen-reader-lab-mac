@@ -1,0 +1,106 @@
+name: Release Screen Reader Lab for Mac
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency: mac-release
+
+jobs:
+  check:
+    if: github.repository == 'AccessLint/screen-reader-lab-mac'
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: version
+        name: Check the tag, main history and runtime pin
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_NAME" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          git merge-base --is-ancestor HEAD origin/main
+          jq -e '(.revision | test("^[0-9a-f]{40}$")) and (.sha256 | test("^[0-9a-f]{64}$"))' runtime.lock.json
+          echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+
+  sign:
+    needs: check
+    environment: mac-signing
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      MARKETING_VERSION: ${{ needs.check.outputs.version }}
+      BUILD_NUMBER: ${{ github.run_number }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: ./scripts/check.sh
+      - name: Download the pinned hosted runtime
+        run: |
+          set -euo pipefail
+          revision=$(plutil -extract revision raw -o - runtime.lock.json)
+          base="https://github.com/AccessLint/screenreaders/releases/download/screen-reader-lab-runtime-$revision"
+          archive=screen-reader-lab-hosted-runtime-darwin-arm64.zip
+          mkdir -p .build/runtime
+          for file in "$archive" "$archive.sha256"; do
+            curl --proto '=https' --fail --silent --show-error --location --retry 3 "$base/$file" -o ".build/runtime/$file"
+          done
+      - name: Build the app and verify the runtime
+        env:
+          SPARKLE_PUBLIC_KEY: ${{ vars.SPARKLE_PUBLIC_KEY }}
+        run: ./scripts/build-hosted-setup.sh --release
+      - name: Sign with Developer ID, notarize and staple
+        env:
+          VOICEOVER_CERTIFICATE_BASE64: ${{ secrets.VOICEOVER_CERTIFICATE_BASE64 }}
+          VOICEOVER_CERTIFICATE_PASSWORD: ${{ secrets.VOICEOVER_CERTIFICATE_PASSWORD }}
+          VOICEOVER_NOTARY_KEY_BASE64: ${{ secrets.VOICEOVER_NOTARY_KEY_BASE64 }}
+          VOICEOVER_NOTARY_KEY_ID: ${{ secrets.VOICEOVER_NOTARY_KEY_ID }}
+          VOICEOVER_NOTARY_ISSUER: ${{ secrets.VOICEOVER_NOTARY_ISSUER }}
+        run: ./scripts/sign-release.sh
+      - name: Sign and verify the Sparkle update
+        env:
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        run: ./scripts/sign-appcast.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: signed-mac-release
+          path: .build/release/
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+
+  publish:
+    needs: [check, sign]
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: signed-mac-release
+      - name: Publish the verified update
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          set -euo pipefail
+          archive="Screen-Reader-Lab-$VERSION.zip"
+          [[ "$(sha256sum "$archive")" = "$(cat "$archive.sha256")" ]]
+          test -s appcast.xml
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)" = "$GITHUB_SHA" ]]
+          latest=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName // empty')
+          if [[ -n "$latest" && "$(printf '%s\n' "$latest" "$GITHUB_REF_NAME" | sort -V | head -1)" != "$latest" ]]; then
+            echo "Refusing to replace $latest with an older release." >&2
+            exit 1
+          fi
+          gh release create "$GITHUB_REF_NAME" --verify-tag --latest --generate-notes \
+            --repo "$GITHUB_REPOSITORY" --title "Screen Reader Lab $VERSION" \
+            "$archive" "$archive.sha256" appcast.xml

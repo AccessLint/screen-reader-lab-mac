@@ -14,8 +14,8 @@
     {
       "customType": "regex",
       "managerFilePatterns": ["/^\\.github\\/workflows\\/[^/]+\\.ya?ml$/"],
-      "matchStrings": ["uses:\\s+(?<depName>actions/checkout)@(?<currentDigest>[a-f0-9]{40})"],
-      "currentValueTemplate": "v7",
+      "matchStrings": ["uses:\\s+(?<depName>actions/(?:checkout|upload-artifact|download-artifact))@(?<currentDigest>[a-f0-9]{40})"],
+      "currentValueTemplate": "{{#if (equals depName 'actions/download-artifact')}}v8{{else}}v7{{/if}}",
       "datasourceTemplate": "github-digest",
       "versioningTemplate": "exact"
     }
