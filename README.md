@@ -10,7 +10,9 @@ On an Apple silicon Mac with a Swift 6.2 or newer toolchain and the macOS SDK, r
 ./scripts/check.sh
 ```
 
-The check type-checks the app and runs its client with a simulated launcher. It needs no runtime download or VM.
+The check type-checks the app and runs its client with a simulated launcher. It needs no runtime download or VM. The first check or build downloads [Sparkle](https://sparkle-project.org/documentation/) into `.build/`. Both verify the archive against [scripts/dependencies.json](scripts/dependencies.json) before extracting it.
+
+[Renovate](.github/renovate.json) checks Sparkle and GitHub Actions weekly. Review the Sparkle version and archive checksum together. The [Mac setup check](.github/workflows/check.yml) verifies the download and tests the client on pull requests.
 
 ## Build the test app
 
@@ -33,3 +35,30 @@ The script checks the ZIP checksum, requires interface version 1, embeds the run
 Opening the app displays the download prompt. **Download** starts real setup. The runtime reuses its verified hosted virtual Mac or creates one from the pinned macOS image. A fresh download is about 32 GB. **Cancel** or Escape stops setup. An interrupted download may restart.
 
 Approve access inside the virtual Mac. The app verifies VoiceOver and Screen Recording. Pairing with AccessLint is a separate step described in the runtime archive’s `README.md`.
+
+## Test app updates
+
+The app embeds Sparkle. By default, it makes no update requests. Configure an HTTPS feed and a public signing key at build time to add **Check for Updates…** to the opening dialog. Dismissing the update returns to the download prompt. Checks are manual so an update cannot interrupt VM setup.
+
+Set up a dedicated test signing key once on the signing Mac. Sparkle stores the private key in Keychain. Back it up securely. Keep private keys out of this repository and off the update server.
+
+```sh
+./scripts/prepare-sparkle.sh
+.build/sparkle/bin/generate_keys --account screen-reader-lab-test
+```
+
+Use your own test feed URL. Build the first app, then increase `BUILD_NUMBER` for each update. Sparkle compares that number and displays `MARKETING_VERSION` to users.
+
+```sh
+export SPARKLE_FEED_URL=https://updates.example.com/lab/appcast.xml
+export SPARKLE_PUBLIC_KEY="$(.build/sparkle/bin/generate_keys --account screen-reader-lab-test -p)"
+BUILD_NUMBER=1 MARKETING_VERSION=0.1.0 ./scripts/build-hosted-setup.sh
+BUILD_NUMBER=2 MARKETING_VERSION=0.1.1 ./scripts/build-hosted-setup.sh
+mkdir -p .build/updates
+cp .build/screen-reader-lab-setup-test-2-arm64.zip .build/updates/
+.build/sparkle/bin/generate_appcast --account screen-reader-lab-test .build/updates
+```
+
+Serve the generated `appcast.xml` and ZIP together at the configured HTTPS location. Open the app from the first ZIP and choose **Check for Updates…**. Sparkle verifies the signed feed, its bundle identifier and the archive signature before extraction. Keep the same signing key for future ZIPs.
+
+These test builds use ad hoc signing. Before public distribution, use [Developer ID signing for nested components](https://sparkle-project.org/documentation/sandboxing/#code-signing), notarize the app and [generate the feed](https://sparkle-project.org/documentation/publishing/) from the final signed archives.

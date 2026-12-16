@@ -2,6 +2,7 @@ import Foundation
 
 #if !PROBE
     import AppKit
+    import Sparkle
 #endif
 
 private enum Permission: String, Decodable {
@@ -209,6 +210,29 @@ private struct Runtime {
 
 #if !PROBE
     @MainActor
+    private final class AppUpdates: NSObject, SPUUpdaterDelegate {
+        private lazy var controller = SPUStandardUpdaterController(
+            startingUpdater: true, updaterDelegate: self, userDriverDelegate: nil)
+        private var pendingCheck: CheckedContinuation<Void, Never>?
+
+        func check() async {
+            guard controller.updater.canCheckForUpdates else { return }
+            await withCheckedContinuation { continuation in
+                pendingCheck = continuation
+                controller.checkForUpdates(nil)
+            }
+        }
+
+        func updater(
+            _ updater: SPUUpdater, didFinishUpdateCycleFor updateCheck: SPUUpdateCheck,
+            error: (any Error)?
+        ) {
+            pendingCheck?.resume()
+            pendingCheck = nil
+        }
+    }
+
+    @MainActor
     private final class SetupPanel: NSPanel {
         private let indicator = NSProgressIndicator()
         private let amount = NSTextField(labelWithString: "")
@@ -346,16 +370,33 @@ private enum HostedSetup {
 
         @discardableResult
         private static func ask(
-            _ title: String, _ detail: String, _ buttons: String...
+            _ title: String, _ detail: String, _ buttons: String?...
         )
             -> NSApplication.ModalResponse
         {
             let alert = NSAlert()
             alert.messageText = title
             alert.informativeText = detail
-            for button in buttons { alert.addButton(withTitle: button) }
+            for case let button? in buttons { alert.addButton(withTitle: button) }
             NSApp.activate()
             return alert.runModal()
+        }
+
+        private static func confirmDownload(_ size: String) async -> Bool {
+            let updates =
+                Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") == nil
+                ? nil : AppUpdates()
+            while true {
+                switch ask(
+                    "Download macOS virtual machine?",
+                    "Screen Reader Lab will install a macOS virtual machine on this device so that VoiceOver can run in an isolated environment.\n\n\(size)",
+                    "Download", "Cancel", updates == nil ? nil : "Check for Updates…")
+                {
+                case .alertFirstButtonReturn: return true
+                case .alertThirdButtonReturn: await updates?.check()
+                default: return false
+                }
+            }
         }
 
         private static func prepare() async {
@@ -366,13 +407,7 @@ private enum HostedSetup {
                 let runtime = try Runtime(root: root)
                 let size =
                     runtime.imageSize?.downloadDescription ?? "The download is tens of gigabytes."
-                guard
-                    ask(
-                        "Download macOS virtual machine?",
-                        "Screen Reader Lab will install a macOS virtual machine on this device so that VoiceOver can run in an isolated environment.\n\n\(size)",
-                        "Download", "Cancel"
-                    ) == .alertFirstButtonReturn
-                else { return }
+                guard await confirmDownload(size) else { return }
                 var operation = Operation.setup
                 while let permission = try await run(runtime, operation) {
                     let request =

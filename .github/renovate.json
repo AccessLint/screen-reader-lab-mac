@@ -1,0 +1,23 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["schedule:weekly"],
+  "customManagers": [
+    {
+      "customType": "jsonata",
+      "managerFilePatterns": ["/^scripts\\/dependencies\\.json$/"],
+      "fileFormat": "json",
+      "matchStrings": [
+        "sparkle.{ 'depName': 'sparkle', 'packageName': 'sparkle-project/Sparkle', 'currentValue': version, 'currentDigest': archiveSha256 }"
+      ],
+      "datasourceTemplate": "github-release-attachments"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": ["/^\\.github\\/workflows\\/[^/]+\\.ya?ml$/"],
+      "matchStrings": ["uses:\\s+(?<depName>actions/checkout)@(?<currentDigest>[a-f0-9]{40})"],
+      "currentValueTemplate": "v7",
+      "datasourceTemplate": "github-digest",
+      "versioningTemplate": "exact"
+    }
+  ]
+}
