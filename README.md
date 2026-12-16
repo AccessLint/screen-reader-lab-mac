@@ -1,6 +1,6 @@
 # Screen Reader Lab for Mac
 
-This repo contains the native setup app, its Swift client for the hosted runtime and the development build scripts. [AccessLint/screenreaders](https://github.com/AccessLint/screenreaders) owns the runtime, including Tart, VM lifecycle, guest workers, permission checks and the tunnel. The app consumes a versioned runtime ZIP. You can build it without another checkout.
+This repo contains the native setup app, its Swift client for the hosted runtime and build and release scripts. [AccessLint/screenreaders](https://github.com/AccessLint/screenreaders) owns the runtime, including Tart, VM lifecycle, guest workers, permission checks and the tunnel. The app consumes a versioned runtime ZIP. You can build it without another checkout.
 
 ## Run the client check
 
@@ -67,7 +67,28 @@ cp .build/screen-reader-lab-setup-test-2-arm64.zip .build/updates/
 
 Serve the generated `appcast.xml` and ZIP together at the configured HTTPS location. Open the app from the first ZIP and choose **Check for Updates…**. Sparkle verifies the signed feed, its bundle identifier and the archive signature before extraction. Keep the same signing key for future ZIPs.
 
-These test builds use ad hoc signing. Before public distribution, use [Developer ID signing for nested components](https://sparkle-project.org/documentation/sandboxing/#code-signing), notarize the app and [generate the feed](https://sparkle-project.org/documentation/publishing/) from the final signed archives.
+These test builds use ad hoc signing and a separate bundle identifier.
+
+## Publish a Mac update
+
+The release workflow uses the `mac-signing` environment. Restrict it to `v*` tags and require a release reviewer. Keep the Developer ID Application identity and the Sparkle key pair stable across releases. Back up the Sparkle key securely outside GitHub.
+
+| Environment setting | Value |
+| --- | --- |
+| `VOICEOVER_CERTIFICATE_BASE64` | Base64 of the Developer ID Application PKCS#12 export, including its private key |
+| `VOICEOVER_CERTIFICATE_PASSWORD` | Password for that export |
+| `VOICEOVER_NOTARY_KEY_BASE64` | Base64 of the App Store Connect API key file |
+| `VOICEOVER_NOTARY_KEY_ID` | Key ID |
+| `VOICEOVER_NOTARY_ISSUER` | Issuer UUID for a team key. Omit for an individual key. |
+| `SPARKLE_PRIVATE_KEY` | The unmodified EdDSA key exported by Sparkle’s `generate_keys -x` |
+| `SPARKLE_PUBLIC_KEY` | Public key from `generate_keys -p`, stored as an environment variable |
+
+Store all settings except the public key as environment secrets. Use the same Apple identity as the hosted runtime. Preserve the independent production Sparkle key when rotating Apple credentials.
+
+1. For the first release or a runtime change, run [Publish hosted Screen Reader Lab runtime](https://github.com/AccessLint/screenreaders/actions/workflows/publish-hosted-runtime.yml) on `main`. Copy its JSON summary into `runtime.lock.json` at this repo’s root. Review and merge the runtime revision and SHA-256 before tagging. Subsequent app versions can keep the same pin.
+2. Push a new stable `vMAJOR.MINOR.PATCH` tag pointing to a reviewed commit on `main`. Only push a release tag when ready to distribute the app.
+3. Verify the tagged commit and runtime pin before approving [Release Screen Reader Lab for Mac](https://github.com/AccessLint/screen-reader-lab-mac/actions/workflows/release.yml). The workflow uses its run number for `CFBundleVersion`. It signs the app and Sparkle helpers, notarizes and staples the app, and verifies signatures on the final ZIP and appcast.
+4. Test **Check for Updates…** from the previous build. Sparkle reads `appcast.xml` from the latest GitHub Release and downloads a version-specific ZIP. Keep the ZIP, checksum, and signed XML together. Editing the feed after signing invalidates it.
 
 ## License
 

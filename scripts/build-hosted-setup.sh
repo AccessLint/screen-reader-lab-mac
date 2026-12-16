@@ -4,14 +4,26 @@ export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 
 root=$(cd "$(dirname "$0")/.." && pwd -P)
 out="$root/.build"
-input=${1:-"$out/runtime"}
 archive=screen-reader-lab-hosted-runtime-darwin-arm64.zip
 name='Screen Reader Lab Setup.app'
+identifier=com.accesslint.screenreaderlab.setup-proof
+release=false
 package=screen-reader-lab-setup-test-arm64.zip
 build=${BUILD_NUMBER:-1}
 version=${MARKETING_VERSION:-0.1.0}
 feed=${SPARKLE_FEED_URL:-}
 key=${SPARKLE_PUBLIC_KEY:-}
+
+if [[ ${1:-} == --release ]]; then
+  shift
+  release=true
+  name='Screen Reader Lab.app'
+  identifier=com.accesslint.screenreaderlab.mac
+  feed=https://github.com/AccessLint/screen-reader-lab-mac/releases/latest/download/appcast.xml
+  : "${BUILD_NUMBER:?Set the release build number}"
+  : "${MARKETING_VERSION:?Set the release version}"
+fi
+input=${1:-"$out/runtime"}
 
 if [[ ! "$build" =~ ^[1-9][0-9]*$ || ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   echo "Use a positive integer for BUILD_NUMBER and a MARKETING_VERSION like 0.1.0." >&2
@@ -28,6 +40,14 @@ fi
 if [[ $# -gt 1 || ! -f "$input/$archive" || ! -f "$input/$archive.sha256" ]]; then
   echo "Provide $archive and its .sha256 in .build/runtime or pass the directory containing both files." >&2
   exit 2
+fi
+
+if [[ "$release" = true ]]; then
+  checksum=$(plutil -extract sha256 raw -expect string -o - "$root/runtime.lock.json")
+  [[ "$(cat "$input/$archive.sha256")" == "$checksum  $archive" ]] || {
+    echo 'Runtime checksum does not match runtime.lock.json.' >&2
+    exit 1
+  }
 fi
 
 mkdir -p "$out"
@@ -58,6 +78,22 @@ mkdir -p "$contents/MacOS" "$runtime"
   exit 1
 }
 
+if [[ "$release" = true ]]; then
+  revision=$(plutil -extract revision raw -expect string -o - "$root/runtime.lock.json")
+  [[ "$(plutil -extract development raw -expect bool -o - "$runtime/release.json")" = false &&
+     "$(plutil -extract modified raw -expect bool -o - "$runtime/release.json")" = false &&
+     "$(plutil -extract screenreaders raw -expect string -o - "$runtime/release.json")" = "$revision" ]] || {
+    echo 'Expected a clean release build of the pinned runtime.' >&2
+    exit 1
+  }
+  observer="$runtime/guest/native/darwin-arm64/AccessLint VoiceOver Observer.app"
+  xcrun stapler validate "$observer"
+  for binary in "$observer" "$runtime/runtime/tart.app" "$runtime/runtime/bun" "$runtime/guest/bin/cloudflared"; do
+    codesign --verify --deep --strict "$binary"
+  done
+  (cd "$runtime" && shasum -a 256 -c payload.sha256)
+fi
+
 "$root/scripts/prepare-sparkle.sh" "$staging/sparkle"
 mkdir -p "$contents/Frameworks"
 ditto "$staging/sparkle/Sparkle.framework" "$contents/Frameworks/Sparkle.framework"
@@ -69,8 +105,8 @@ xcrun swiftc -parse-as-library -swift-version 6 -F "$contents/Frameworks" -frame
 plist="$contents/Info.plist"
 plutil -create xml1 "$plist"
 plutil -insert CFBundleExecutable -string HostedSetup "$plist"
-plutil -insert CFBundleIdentifier -string com.accesslint.screenreaderlab.setup-proof "$plist"
-plutil -insert CFBundleName -string 'Screen Reader Lab Setup' "$plist"
+plutil -insert CFBundleIdentifier -string "$identifier" "$plist"
+plutil -insert CFBundleName -string "${name%.app}" "$plist"
 plutil -insert CFBundlePackageType -string APPL "$plist"
 plutil -insert CFBundleVersion -string "$build" "$plist"
 plutil -insert CFBundleShortVersionString -string "$version" "$plist"
@@ -82,6 +118,14 @@ if [[ -n "$feed" ]]; then
   plutil -insert SUVerifyUpdateBeforeExtraction -bool YES "$plist"
   plutil -insert SURequireSignedFeed -bool YES "$plist"
   plutil -insert SURequireFeedBundleIdentifier -bool YES "$plist"
+fi
+if [[ "$release" = true ]]; then
+  if [[ -e "$out/$name" ]]; then mv "$out/$name" "$staging/previous.app"; fi
+  mv "$app" "$out/"
+  if [[ -e "$out/release-tools" ]]; then mv "$out/release-tools" "$staging/previous-tools"; fi
+  mv "$staging/sparkle/bin" "$out/release-tools"
+  echo "Prepared $out/$name for Developer ID signing."
+  exit 0
 fi
 codesign --sign - "$app"
 codesign --verify --strict --deep "$app"
