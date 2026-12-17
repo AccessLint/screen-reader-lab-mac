@@ -244,7 +244,20 @@ private struct Runtime {
         case verified, connected
     }
 
-    func stopVirtualMac() -> Bool {
+    private func launch(_ process: Process) throws -> AsyncStream<Int32> {
+        let (statuses, continuation) = AsyncStream.makeStream(of: Int32.self)
+        process.terminationHandler = { finished in
+            if finished.terminationReason == .exit {
+                continuation.yield(finished.terminationStatus)
+            }
+            continuation.finish()
+        }
+        try process.run()
+        return statuses
+    }
+
+    @concurrent
+    func stopVirtualMac() async -> Bool {
         let process = Process()
         process.executableURL = root.appending(path: "scripts/screen-reader-lab")
         process.arguments = ["hosted", "stop"]
@@ -252,12 +265,11 @@ private struct Runtime {
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         do {
-            try process.run()
+            var exitStatus = try launch(process).makeAsyncIterator()
+            return await exitStatus.next() == 0
         } catch {
             return false
         }
-        process.waitUntilExit()
-        return process.terminationReason == .exit && process.terminationStatus == 0
     }
 
     private struct Event: Decodable {
@@ -324,7 +336,7 @@ private struct Runtime {
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
-        try process.run()
+        var exitStatus = try launch(process).makeAsyncIterator()
         defer {
             if process.isRunning { kill(process.processIdentifier, SIGUSR1) }
         }
@@ -382,8 +394,7 @@ private struct Runtime {
                 throw SetupFailure.runtimeUnavailable
             }
         }
-        process.waitUntilExit()
-        guard line.isEmpty, let result = terminal, process.terminationReason == .exit else {
+        guard let status = await exitStatus.next(), line.isEmpty, let result = terminal else {
             throw SetupFailure.runtimeUnavailable
         }
         if result.type == "failed", let code = result.code {
@@ -392,7 +403,7 @@ private struct Runtime {
             }
             throw code
         }
-        guard process.terminationStatus == 0, result.code == nil else {
+        guard status == 0, result.code == nil else {
             throw SetupFailure.runtimeUnavailable
         }
         switch result.type {
@@ -785,8 +796,9 @@ private struct Runtime {
 private enum HostedSetup {
     #if PROBE
         static func main() async {
+            alarm(10)
             do {
-                let (runtime, operation) = try probe()
+                let (runtime, operation) = try await probe()
                 let outcome = try await runtime.run(
                     operation,
                     retryWhenBusy: { true },
@@ -807,7 +819,7 @@ private enum HostedSetup {
             }
         }
 
-        private static func probe() throws -> (Runtime, Operation) {
+        private static func probe() async throws -> (Runtime, Operation) {
             var arguments = CommandLine.arguments.dropFirst()
             guard let path = arguments.popFirst(), path.hasPrefix("/") else {
                 throw SetupFailure.invalidArguments
@@ -817,7 +829,7 @@ private enum HostedSetup {
             let operation: Operation
             switch arguments.popFirst() {
             case "stop" where arguments.isEmpty:
-                exit(runtime.stopVirtualMac() ? 0 : 1)
+                exit(await runtime.stopVirtualMac() ? 0 : 1)
             case "sync":
                 var sync = Operation.sync(.inspect)
                 if arguments.first == "--start" {
@@ -911,7 +923,7 @@ private enum HostedSetup {
             let panel = SetupPanel(imageSize: nil)
             panel.showStopping()
             menu.cancelSetup = panel.quit
-            let stopped = await Task.detached { runtime.stopVirtualMac() }.value
+            let stopped = await runtime.stopVirtualMac()
             menu.cancelSetup = nil
             panel.dismiss()
             runningMac = nil
@@ -959,9 +971,11 @@ private enum HostedSetup {
                         "Download", "Cancel") == .alertFirstButtonReturn
                 case .low(let available):
                     let free = available.formatted(.byteCount(style: .decimal))
-                    warning = "The volume for your virtual Mac has \(free) available. Free up space and check again. A cached or partial download may need less space."
+                    warning =
+                        "The volume for your virtual Mac has \(free) available. Free up space and check again. A cached or partial download may need less space."
                 case .unknown:
-                    warning = "Screen Reader Lab couldn’t confirm there’s enough space. Check storage on this Mac before downloading."
+                    warning =
+                        "Screen Reader Lab couldn’t confirm there’s enough space. Check storage on this Mac before downloading."
                 }
                 switch await ask(
                     "Check storage before downloading macOS", "\(size)\n\n\(warning)",
@@ -983,9 +997,10 @@ private enum HostedSetup {
                 do {
                     outcome = try await run(runtime, operation)
                 } catch SetupFailure.creationFailed where operation == .setup {
-                    guard await ask(
-                        "Couldn’t create the virtual Mac", SetupFailure.creationFailed.guidance,
-                        "Check Again", "Cancel") == .alertFirstButtonReturn
+                    guard
+                        await ask(
+                            "Couldn’t create the virtual Mac", SetupFailure.creationFailed.guidance,
+                            "Check Again", "Cancel") == .alertFirstButtonReturn
                     else { return }
                     operation = .sync(.inspect)
                     continue
