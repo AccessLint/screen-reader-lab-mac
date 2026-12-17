@@ -36,15 +36,39 @@ private enum Permission: String, Decodable {
 }
 
 private enum Operation: Equatable {
+    enum SyncAction {
+        case inspect, start, resume
+    }
+
+    case sync(SyncAction, request: Permission? = nil)
     case setup, verify, connect
     case authorize(Permission)
 
-    var arguments: [String] {
+    var isSync: Bool {
+        if case .sync = self { return true }
+        return false
+    }
+
+    func recheck(request: Permission? = nil) -> Self {
+        if case .sync(let action, _) = self {
+            return .sync(action == .resume ? .resume : .inspect, request: request)
+        }
+        if let request { return .authorize(request) }
+        return .verify
+    }
+
+    func arguments(build: String) -> [String] {
         switch self {
-        case .setup: ["setup"]
-        case .verify: ["verify"]
-        case .connect: ["connect"]
-        case .authorize(let permission): ["authorize", permission.rawValue]
+        case .sync(let action, let permission):
+            var args = ["sync", build]
+            if action == .start { args.append("--start") }
+            if action == .resume { args.append("--resume") }
+            if let permission { args += ["--request", permission.rawValue] }
+            return args
+        case .setup: return ["setup"]
+        case .verify: return ["verify"]
+        case .connect: return ["connect", "--build", build]
+        case .authorize(let permission): return ["authorize", permission.rawValue]
         }
     }
 }
@@ -78,6 +102,10 @@ private enum SetupFailure: String, Error, Decodable {
     case setupRequired = "setup_required"
     case guestUnavailable = "guest_unavailable"
     case workerUnavailable = "worker_unavailable"
+    case workerUnknown = "worker_unknown"
+    case updateFailed = "update_failed"
+    case updateRolledBack = "update_rolled_back"
+    case recoveryRequired = "recovery_required"
     case desktopUnavailable = "desktop_unavailable"
     case serviceNotPaused = "service_not_paused"
     case safariUnavailable = "safari_unavailable"
@@ -105,8 +133,20 @@ private enum SetupFailure: String, Error, Decodable {
             "Check your internet connection and available disk space, then try again."
         case .setupRequired:
             "Run setup again to create the virtual Mac."
-        case .guestUnavailable, .workerUnavailable, .preparationFailed:
-            "Sign in to the virtual Mac, then run setup again."
+        case .guestUnavailable:
+            "The virtual Mac isn’t responding. Wait for its desktop to appear, then try again."
+        case .workerUnavailable:
+            "Screen Reader Lab couldn’t find the matching VoiceOver tools on your virtual Mac. Try again to check for an update."
+        case .workerUnknown:
+            "The virtual Mac is using a newer or unrecognized service. Check for an update to Screen Reader Lab."
+        case .updateFailed:
+            "Screen Reader Lab couldn’t install the update on the virtual Mac. Check the available disk space and try again."
+        case .updateRolledBack:
+            "The update failed. The previous version is running on your virtual Mac."
+        case .recoveryRequired:
+            "Screen Reader Lab couldn’t verify the service after the update. Try again to recover the existing connection."
+        case .preparationFailed:
+            "Screen Reader Lab couldn’t prepare the VoiceOver tools. Check the virtual Mac and try again."
         case .desktopUnavailable:
             "Wait for the test session and cleanup to finish, then try again."
         case .serviceNotPaused:
@@ -124,7 +164,7 @@ private enum SetupFailure: String, Error, Decodable {
         case .pairingFailed:
             "Check your internet connection and try again. If AccessLint shows a tunnel error, choose Retry provisioning there first."
         case .serviceStartFailed:
-            "AccessLint approved this Mac. Sign in to the virtual Mac and try starting the service again."
+            "AccessLint approved this Mac, but the service couldn’t start. Check the virtual Mac and try again."
         case .connectionUnconfirmed:
             "AccessLint couldn’t reach this Mac. Check your internet connection and keep the virtual Mac signed in."
         case .tunnelDNSUnavailable:
@@ -135,6 +175,7 @@ private enum SetupFailure: String, Error, Decodable {
 
 private struct Runtime {
     let root: URL
+    let build: String
     let imageSize: ImageSize?
 
     struct ImageSize: Decodable {
@@ -162,19 +203,30 @@ private struct Runtime {
 
     private struct Release: Decodable {
         let interfaceVersion: Int
+        let supportsWorkerSync: Bool?
         let imageSize: ImageSize?
     }
 
-    init(root: URL) throws {
+    init(root: URL, build: String) throws {
+        guard build.wholeMatch(of: /[1-9][0-9]{0,14}/) != nil else {
+            throw SetupFailure.invalidArguments
+        }
         let manifest = try Data(contentsOf: root.appending(path: "release.json"))
         let release = try JSONDecoder().decode(Release.self, from: manifest)
-        guard release.interfaceVersion == 1 else { throw SetupFailure.incompatibleVersion }
+        guard release.interfaceVersion == 1, release.supportsWorkerSync == true else {
+            throw SetupFailure.incompatibleVersion
+        }
         self.root = root
+        self.build = build
         imageSize = release.imageSize
     }
 
     enum Step: String, Decodable {
-        case creating, starting, installing, checking, pairing, provisioning, connecting
+        case creating, starting, installing, updating, checking, pairing, provisioning, connecting
+    }
+
+    enum SyncState: String, Decodable {
+        case absent, stopped, paused, unpaired, busy, connected
     }
 
     enum Update {
@@ -183,6 +235,7 @@ private struct Runtime {
     }
 
     enum Outcome {
+        case sync(SyncState)
         case permissionRequired(Permission)
         case verified, connected
     }
@@ -192,6 +245,7 @@ private struct Runtime {
         let operationId: String
         let targetId: String
         let type: String
+        let state: SyncState?
         let step: Step?
         let diskPercent: Int?
         let permission: Permission?
@@ -204,8 +258,31 @@ private struct Runtime {
         let reason: String?
     }
 
-    @concurrent
+    @MainActor
     func run(
+        _ operation: Operation,
+        retryWhenBusy: () async -> Bool,
+        update: @MainActor @Sendable (Update, Process) -> Void
+    )
+        async throws -> Outcome
+    {
+        var next = operation
+        while true {
+            do {
+                let outcome = try await invoke(next, update: update)
+                guard case .sync(.busy) = outcome else { return outcome }
+            } catch let failure as SetupFailure {
+                guard next.isSync, [.lifecycleBusy, .desktopUnavailable].contains(failure) else {
+                    throw failure
+                }
+            }
+            guard await retryWhenBusy() else { return .sync(.busy) }
+            next = next.recheck()
+        }
+    }
+
+    @concurrent
+    private func invoke(
         _ operation: Operation,
         update: @MainActor @Sendable (Update, Process) -> Void
     )
@@ -216,7 +293,8 @@ private struct Runtime {
         let process = Process()
         let output = Pipe()
         process.executableURL = root.appending(path: "scripts/screen-reader-lab")
-        process.arguments = ["hosted", "--jsonl", "1", id] + operation.arguments + ["--preview"]
+        process.arguments =
+            ["hosted", "--jsonl", "1", id] + operation.arguments(build: build) + ["--preview"]
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
@@ -237,7 +315,8 @@ private struct Runtime {
             let event = try decoder.decode(Event.self, from: line)
             line.removeAll(keepingCapacity: true)
             guard event.version == 1, event.operationId == id,
-                event.targetId == "accesslint-voiceover-hosted"
+                event.targetId == "accesslint-voiceover-hosted",
+                event.type == "sync" || event.state == nil
             else { throw SetupFailure.runtimeUnavailable }
             switch event.type {
             case "progress":
@@ -247,8 +326,18 @@ private struct Runtime {
                 {
                     throw SetupFailure.runtimeUnavailable
                 }
-                if [.pairing, .provisioning, .connecting].contains(next), operation != .connect {
-                    throw SetupFailure.runtimeUnavailable
+                switch next {
+                case .pairing, .provisioning:
+                    guard operation == .connect else { throw SetupFailure.runtimeUnavailable }
+                case .connecting:
+                    guard operation == .connect || operation.isSync else {
+                        throw SetupFailure.runtimeUnavailable
+                    }
+                case .updating:
+                    guard operation.isSync else { throw SetupFailure.runtimeUnavailable }
+                case .creating:
+                    guard operation == .setup else { throw SetupFailure.runtimeUnavailable }
+                default: break
                 }
                 step = next
                 await update(.progress(next, event.diskPercent), process)
@@ -261,7 +350,7 @@ private struct Runtime {
                     verificationURL: event.verificationURL)
                 receivedCode = true
                 await update(.pairing(pairing), process)
-            case "permissionRequired", "completed", "failed":
+            case "sync", "permissionRequired", "completed", "failed":
                 terminal = event
             default:
                 throw SetupFailure.runtimeUnavailable
@@ -281,10 +370,15 @@ private struct Runtime {
             throw SetupFailure.runtimeUnavailable
         }
         switch result.type {
+        case "sync":
+            guard operation.isSync, let state = result.state, result.permission == nil,
+                (state == .connected) == (step == .connecting)
+            else { throw SetupFailure.runtimeUnavailable }
+            return .sync(state)
         case "permissionRequired":
             guard let permission = result.permission else { throw SetupFailure.runtimeUnavailable }
             return .permissionRequired(permission)
-        case "completed" where result.permission == nil:
+        case "completed" where result.permission == nil && !operation.isSync:
             if operation == .connect, step == .connecting, result.connected == true {
                 return .connected
             }
@@ -497,6 +591,7 @@ private struct Runtime {
         private let imageSize: Runtime.ImageSize?
         private let cancelButton = NSButton(title: "Cancel", target: nil, action: nil)
         private var launcher: Process?
+        private var retry: Task<Void, Never>?
         private var approval: PairingPanel?
         private(set) var cancelRequested = false
 
@@ -532,6 +627,23 @@ private struct Runtime {
             orderOut(nil)
         }
 
+        func waitForIdle() async -> Bool {
+            guard !cancelRequested else { return false }
+            launcher = nil
+            title = "Waiting for the virtual Mac…"
+            amount.stringValue = "Checking again in a few seconds."
+            cancelButton.isEnabled = true
+            cancelButton.title = "Later"
+            let delay = Task<Void, Never> {
+                try? await Task.sleep(for: .seconds(5))
+            }
+            retry = delay
+            await delay.value
+            retry = nil
+            amount.stringValue = ""
+            return !cancelRequested
+        }
+
         func update(_ update: Runtime.Update, process: Process) {
             if launcher == nil {
                 launcher = process
@@ -554,6 +666,7 @@ private struct Runtime {
         }
 
         private func showProgress(_ step: Runtime.Step, diskPercent: Int?) {
+            cancelButton.isEnabled = step != .updating
             if let diskPercent {
                 if indicator.isIndeterminate {
                     indicator.stopAnimation(nil)
@@ -582,7 +695,8 @@ private struct Runtime {
                 case .creating: "Preparing macOS…"
                 case .starting: "Starting the virtual Mac…"
                 case .installing: "Installing VoiceOver tools…"
-                case .checking: "Checking permissions…"
+                case .updating: "Updating Screen Reader Lab on your virtual Mac…"
+                case .checking: "Checking the virtual Mac…"
                 case .pairing: "Requesting a verification code…"
                 case .provisioning: "Mac approved. Setting up the connection…"
                 case .connecting: "Checking the connection to AccessLint…"
@@ -593,7 +707,9 @@ private struct Runtime {
         }
 
         @objc private func cancelSetup() {
+            guard cancelButton.isEnabled else { return }
             cancelRequested = true
+            retry?.cancel()
             approval?.dismiss()
             cancelButton.isEnabled = false
             title = "Canceling setup…"
@@ -615,10 +731,19 @@ private enum HostedSetup {
         static func main() async {
             do {
                 let (runtime, operation) = try probe()
-                let outcome = try await runtime.run(operation) { update, _ in
-                    if case .pairing = update { print("pairing") }
-                }
+                var retries = 0
+                let outcome = try await runtime.run(
+                    operation,
+                    retryWhenBusy: {
+                        retries += 1
+                        return retries == 1
+                    },
+                    update: { update, _ in
+                        if case .pairing = update { print("pairing") }
+                    }
+                )
                 switch outcome {
+                case .sync(let state): print(state.rawValue)
                 case .permissionRequired(let permission): print(permission.rawValue)
                 case .verified: print("verified")
                 case .connected: print("connected", Pairing.chatSetupURL.absoluteString)
@@ -635,9 +760,29 @@ private enum HostedSetup {
             guard let path = arguments.popFirst(), path.hasPrefix("/") else {
                 throw SetupFailure.invalidArguments
             }
-            let runtime = try Runtime(root: URL(filePath: path))
+            guard let build = arguments.popFirst() else { throw SetupFailure.invalidArguments }
+            let runtime = try Runtime(root: URL(filePath: path), build: build)
             let operation: Operation
             switch arguments.popFirst() {
+            case "sync":
+                var sync = Operation.sync(.inspect)
+                if arguments.first == "--start" {
+                    arguments.removeFirst()
+                    sync = .sync(.start)
+                } else {
+                    if arguments.first == "--resume" {
+                        arguments.removeFirst()
+                        sync = .sync(.resume)
+                    }
+                    if arguments.first == "--request" {
+                        arguments.removeFirst()
+                        guard let name = arguments.popFirst(),
+                            let permission = Permission(rawValue: name)
+                        else { throw SetupFailure.invalidArguments }
+                        sync = sync.recheck(request: permission)
+                    }
+                }
+                operation = sync
             case "setup": operation = .setup
             case "verify": operation = .verify
             case "connect": operation = .connect
@@ -664,40 +809,34 @@ private enum HostedSetup {
 
         @discardableResult
         private static func ask(
-            _ title: String, _ detail: String, _ buttons: String?...
+            _ title: String, _ detail: String, _ buttons: String...
         )
             async -> NSApplication.ModalResponse
         {
-            await SetupPrompt(title: title, detail: detail, buttons: buttons.compactMap { $0 })
-                .present()
-        }
-
-        private static func confirmDownload(_ size: String) async -> Bool {
-            let updates =
-                Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") == nil
-                ? nil : AppUpdates()
+            let actions = updates == nil ? buttons : buttons + ["Check for Updates…"]
             while true {
-                switch await ask(
-                    "Download macOS virtual machine?",
-                    "Screen Reader Lab will install a macOS virtual machine on this device so that VoiceOver can run in an isolated environment.\n\n\(size)",
-                    "Download", "Cancel", updates == nil ? nil : "Check for Updates…")
-                {
-                case .alertFirstButtonReturn: return true
-                case .alertThirdButtonReturn: await updates?.check()
-                default: return false
-                }
+                let choice = await SetupPrompt(title: title, detail: detail, buttons: actions)
+                    .present()
+                guard let updates,
+                    choice.rawValue
+                        == NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+                        + buttons.count
+                else { return choice }
+                await updates.check()
             }
         }
 
+        private static let updates =
+            Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") == nil
+            ? nil : AppUpdates()
+
         private static func prepare() async {
             do {
-                guard let root = Bundle.main.resourceURL?.appending(path: "Runtime") else {
-                    throw SetupFailure.runtimeUnavailable
-                }
-                let runtime = try Runtime(root: root)
-                let size =
-                    runtime.imageSize?.downloadDescription ?? "The download is tens of gigabytes."
-                guard await confirmDownload(size) else { return }
+                guard let root = Bundle.main.resourceURL?.appending(path: "Runtime"),
+                    let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion")
+                        as? String
+                else { throw SetupFailure.runtimeUnavailable }
+                let runtime = try Runtime(root: root, build: build)
                 try await finishSetup(runtime)
             } catch SetupFailure.cancelled {
                 await ask("Setup canceled", SetupFailure.cancelled.guidance, "Close")
@@ -708,33 +847,62 @@ private enum HostedSetup {
         }
 
         private static func finishSetup(_ runtime: Runtime) async throws {
-            var operation = Operation.setup
+            var operation = Operation.sync(.inspect)
             while true {
                 let outcome: Runtime.Outcome
                 do {
                     outcome = try await run(runtime, operation)
                 } catch SetupFailure.serviceNotPaused where operation == .setup {
-                    guard
-                        await ask(
-                            "Check the existing connection?",
-                            "A service is already configured on this virtual Mac. Check whether AccessLint can reach it.",
-                            "Check Connection", "Cancel") == .alertFirstButtonReturn
-                    else { return }
-                    operation = .connect
+                    operation = .sync(.inspect)
                     continue
-                } catch let failure as SetupFailure where operation == .connect {
-                    guard await retryPairing(failure) else { return }
+                } catch let failure as SetupFailure where operation == .connect || operation.isSync
+                {
+                    guard await retryConnection(failure) else { return }
+                    if operation.isSync || failure == .workerUnavailable {
+                        operation = .sync(.inspect)
+                    }
                     continue
                 }
                 switch outcome {
+                case .sync(.absent):
+                    let size =
+                        runtime.imageSize?.downloadDescription
+                        ?? "The download is tens of gigabytes."
+                    guard
+                        await ask(
+                            "Download macOS virtual machine?",
+                            "Screen Reader Lab will install a macOS virtual machine on this device so that VoiceOver can run in an isolated environment.\n\n\(size)",
+                            "Download", "Cancel") == .alertFirstButtonReturn
+                    else { return }
+                    operation = .setup
+                case .sync(.stopped):
+                    guard
+                        await ask(
+                            "Start the virtual Mac?",
+                            "Screen Reader Lab will start your existing virtual Mac and check its VoiceOver tools.",
+                            "Start Virtual Mac", "Later") == .alertFirstButtonReturn
+                    else { return }
+                    operation = .sync(.start)
+                case .sync(.paused):
+                    guard
+                        await ask(
+                            "Resume the connection?",
+                            "This Mac is paired with AccessLint. Resume to update the VoiceOver tools if needed and start the service.",
+                            "Resume", "Later") == .alertFirstButtonReturn
+                    else { return }
+                    operation = .sync(.resume)
+                case .sync(.unpaired):
+                    operation = .setup
+                case .sync(.busy):
+                    return
                 case .permissionRequired(let permission):
                     let request =
                         permission == .appleScript ? "Open VoiceOver Utility" : "Request Access"
                     switch await ask(
                         permission.title, permission.instruction, request, "Check Again", "Cancel")
                     {
-                    case .alertFirstButtonReturn: operation = .authorize(permission)
-                    case .alertSecondButtonReturn: operation = .verify
+                    case .alertFirstButtonReturn: operation = operation.recheck(request: permission)
+                    case .alertSecondButtonReturn: operation = operation.recheck()
                     default: return
                     }
                 case .verified:
@@ -745,7 +913,7 @@ private enum HostedSetup {
                             "Connect to AccessLint", "Not Now") == .alertFirstButtonReturn
                     else { return }
                     operation = .connect
-                case .connected:
+                case .connected, .sync(.connected):
                     let destination: URL
                     switch await ask(
                         "Connected to AccessLint",
@@ -766,7 +934,7 @@ private enum HostedSetup {
             }
         }
 
-        private static func retryPairing(_ failure: SetupFailure) async -> Bool {
+        private static func retryConnection(_ failure: SetupFailure) async -> Bool {
             switch failure {
             case .cancelled:
                 return false
@@ -787,6 +955,16 @@ private enum HostedSetup {
             case .connectionUnconfirmed:
                 return await ask("Connection unconfirmed", failure.guidance, "Check Again", "Close")
                     == .alertFirstButtonReturn
+            case .workerUnknown, .identityMismatch:
+                await ask("Couldn’t verify the virtual Mac", failure.guidance, "Close")
+                return false
+            case .updateFailed, .updateRolledBack, .recoveryRequired:
+                return await ask(
+                    "Couldn’t finish the update", failure.guidance, "Try Again", "Later")
+                    == .alertFirstButtonReturn
+            case .guestUnavailable, .workerUnavailable, .permissionCheckFailed:
+                return await ask("Check the virtual Mac", failure.guidance, "Try Again", "Close")
+                    == .alertFirstButtonReturn
             default:
                 return await ask(
                     "Couldn’t connect to AccessLint", failure.guidance, "Try Again", "Cancel")
@@ -800,7 +978,8 @@ private enum HostedSetup {
             let panel = SetupPanel(imageSize: runtime.imageSize)
             panel.makeKeyAndOrderFront(nil)
             defer { panel.dismiss() }
-            let outcome = try await runtime.run(operation, update: panel.update)
+            let outcome = try await runtime.run(
+                operation, retryWhenBusy: panel.waitForIdle, update: panel.update)
             if panel.cancelRequested { throw SetupFailure.cancelled }
             return outcome
         }

@@ -18,13 +18,11 @@ If setup shows **Waiting for DNS**, the Mac is already paired. Keep the virtual 
 
 ## Update an existing connection
 
-If you paired a Mac with version 0.1.2 or earlier, finish any active tests and wait for cleanup. Before running setup with the new version, pause the previous worker in Terminal. For an app installed in Applications, run
+Open Screen Reader Lab and choose **Check for Updates…**. When you launch the updated app, it checks the VoiceOver tools on your existing virtual Mac and updates them if needed. You keep your pairing and approved websites. You only need to download macOS once.
 
-```sh
-"/Applications/Screen Reader Lab.app/Contents/Resources/Runtime/scripts/screen-reader-lab" hosted pause
-```
+If a test is running, leave the app open to update after cleanup or choose **Later** and reopen it when you’re ready. If the virtual Mac is stopped, choose **Start Virtual Mac**. A paused connection stays paused until you choose **Resume**.
 
-Open the updated app and choose **Download** to reuse the existing virtual Mac and install the updated worker. Choose **Connect to AccessLint** to resume with your saved pairing.
+If the new tools need additional permissions, follow the prompts inside the virtual Mac. If the app says the previous version is running, choose **Try Again** to retry the update.
 
 ## License
 
