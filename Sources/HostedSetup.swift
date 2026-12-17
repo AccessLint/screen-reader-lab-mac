@@ -431,6 +431,8 @@ private struct Runtime {
 }
 
 #if !PROBE
+    extension SPUUpdater: UpdatePreferences {}
+
     @MainActor
     private class SetupWindow: NSWindow {
         private static weak var current: SetupWindow?
@@ -493,7 +495,7 @@ private struct Runtime {
 
     @MainActor
     private final class AppUpdates: NSObject, SPUUpdaterDelegate {
-        private lazy var controller = SPUStandardUpdaterController(
+        private(set) lazy var controller = SPUStandardUpdaterController(
             startingUpdater: true, updaterDelegate: self, userDriverDelegate: nil)
         private var pendingCheck: CheckedContinuation<Void, Never>?
 
@@ -939,6 +941,7 @@ private enum HostedSetup {
             menu.reopenSetup = SetupWindow.reopen
             menu.install(in: application)
             Task {
+                menu.updatePreferences = updates?.controller.updater
                 await prepare()
                 if menu.quitRequested {
                     application.reply(toApplicationShouldTerminate: true)
@@ -1155,7 +1158,7 @@ private enum HostedSetup {
                         guard
                             await ask(
                                 "Connect this Mac to AccessLint?",
-                                "VoiceOver is ready. Connect to let AccessLint run tests and show live previews on websites you approve.",
+                                "VoiceOver is ready. Connect to let AccessLint run tests and show live previews on websites you approve.\n\nThe service runs inside the virtual Mac and can keep testing after you quit setup. Choose Screen Reader Lab → Stop Virtual Mac… to pause it and shut down the virtual Mac.",
                                 "Connect to AccessLint", "Not Now") == .alertFirstButtonReturn
                         else { return }
                     }
