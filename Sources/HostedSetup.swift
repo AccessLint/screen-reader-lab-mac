@@ -762,11 +762,18 @@ private struct Runtime {
                 step == .provisioning || step == .connecting ? "Stop Waiting" : "Cancel"
         }
 
-        func showStopping() {
+        private var stopWaiting: (() -> Void)?
+
+        func showStopping(stopWaiting: @escaping () -> Void) {
+            self.stopWaiting = stopWaiting
             title = "Stopping the virtual Mac…"
-            cancelButton.isEnabled = false
-            cancelButton.isHidden = true
+            cancelButton.title = "Stop Waiting"
+            cancelButton.action = #selector(endWait)
             makeKeyAndOrderFront(nil)
+        }
+
+        @objc private func endWait() {
+            stopWaiting?()
         }
 
         func quit() {
@@ -912,27 +919,58 @@ private enum HostedSetup {
             return .cancel
         }
 
+        private enum ShutdownEvent {
+            case finished(Bool)
+            case timedOut, stopWaiting
+        }
+
         private static func confirmStop(_ runtime: Runtime) async -> Bool {
             let prompt = SetupPrompt(
                 title: "Stop the virtual Mac?",
                 detail:
-                    "Save any work in the virtual Mac first. Screen Reader Lab will pause the service and shut down the virtual Mac. Your disk and pairing will be kept.",
+                    "Save any work in the virtual Mac first. Screen Reader Lab will pause the service and shut down the virtual Mac. Your disk and pairing will be kept.\n\nIf you quit or stop waiting, shutdown can continue in the background.",
                 buttons: ["Cancel", "Stop Virtual Mac"])
             guard case .choice(.alertSecondButtonReturn) = await prompt.present() else {
                 return false
             }
-            let panel = SetupPanel(imageSize: nil)
-            panel.showStopping()
-            menu.cancelSetup = panel.quit
-            let stopped = await runtime.stopVirtualMac()
-            menu.cancelSetup = nil
-            panel.dismiss()
             runningMac = nil
-            if !stopped && !menu.quitRequested {
-                await ask(
-                    "Couldn’t confirm shutdown",
-                    "Check the virtual Mac and wait for any test and cleanup to finish. Reopen Screen Reader Lab to try again.",
-                    "Close")
+            let (events, continuation) = AsyncStream.makeStream(of: ShutdownEvent.self)
+            defer { continuation.finish() }
+            Task {
+                let stopped = await runtime.stopVirtualMac()
+                continuation.yield(.finished(stopped))
+            }
+            var iterator = events.makeAsyncIterator()
+            while !menu.quitRequested {
+                let panel = SetupPanel(imageSize: nil)
+                let stopWaiting: () -> Void = { continuation.yield(.stopWaiting) }
+                panel.showStopping(stopWaiting: stopWaiting)
+                menu.cancelSetup = stopWaiting
+                let timeout = Task {
+                    try await Task.sleep(for: .seconds(60))
+                    continuation.yield(.timedOut)
+                }
+                let event = await iterator.next()
+                timeout.cancel()
+                menu.cancelSetup = nil
+                panel.dismiss()
+                switch event {
+                case .finished(false):
+                    await ask(
+                        "Couldn’t confirm shutdown",
+                        "Check the virtual Mac and wait for any test and cleanup to finish. Reopen Screen Reader Lab to try again.",
+                        "Close")
+                    return true
+                case .timedOut:
+                    guard
+                        await ask(
+                            "Still waiting for shutdown",
+                            "Screen Reader Lab hasn’t confirmed that the virtual Mac stopped. Shutdown can continue in the background. Reopen Screen Reader Lab later to check its status.",
+                            "Keep Waiting", "Stop Waiting") == .alertFirstButtonReturn
+                    else { return true }
+                case .finished(true), .stopWaiting, nil:
+                    return true
+                }
             }
             return true
         }
