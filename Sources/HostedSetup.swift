@@ -51,6 +51,7 @@ private enum Operation: Equatable {
 
 private struct Pairing {
     static let approvalURL = URL(string: "https://app.accesslint.com/settings/voiceover_workers")!
+    static let chatSetupURL = approvalURL.appending(path: "chat")
     let userCode: String
     let expiresAt: Date
 
@@ -335,10 +336,6 @@ private struct Runtime {
                 defer: false)
             self.title = title
             hidesOnDeactivate = false
-            let instructions = NSTextField(wrappingLabelWithString: detail)
-            let width: CGFloat = 406
-            instructions.preferredMaxLayoutWidth = width
-            instructions.widthAnchor.constraint(equalToConstant: width).isActive = true
             let actions = NSStackView(views: [NSView()])
             for (index, label) in buttons.enumerated().reversed() {
                 let button = ActionButton(title: label, target: self, action: #selector(choose))
@@ -349,6 +346,10 @@ private struct Runtime {
                 }
                 actions.addArrangedSubview(button)
             }
+            let instructions = NSTextField(wrappingLabelWithString: detail)
+            let width = max(406, actions.fittingSize.width)
+            instructions.preferredMaxLayoutWidth = width
+            instructions.widthAnchor.constraint(equalToConstant: width).isActive = true
             let stack = NSStackView(views: [instructions, actions])
             actions.widthAnchor.constraint(equalTo: instructions.widthAnchor).isActive = true
             stack.orientation = .vertical
@@ -620,7 +621,7 @@ private enum HostedSetup {
                 switch outcome {
                 case .permissionRequired(let permission): print(permission.rawValue)
                 case .verified: print("verified")
-                case .connected: print("connected")
+                case .connected: print("connected", Pairing.chatSetupURL.absoluteString)
                 }
             } catch {
                 let failure = error as? SetupFailure ?? .runtimeUnavailable
@@ -745,12 +746,20 @@ private enum HostedSetup {
                     else { return }
                     operation = .connect
                 case .connected:
-                    if await ask(
+                    let destination: URL
+                    switch await ask(
                         "Connected to AccessLint",
-                        "Keep this Mac awake and the virtual Mac signed in. The service keeps running when you close setup.",
-                        "Done", "Manage Websites") == .alertSecondButtonReturn
+                        "Set up ChatGPT or Claude to run VoiceOver tests from this Mac or another computer.\n\nKeep this Mac awake and the virtual Mac signed in. The service keeps running when you close setup.",
+                        "Done", "Set Up ChatGPT or Claude", "Manage Websites")
                     {
-                        NSWorkspace.shared.open(Pairing.approvalURL)
+                    case .alertSecondButtonReturn: destination = Pairing.chatSetupURL
+                    case .alertThirdButtonReturn: destination = Pairing.approvalURL
+                    default: return
+                    }
+                    if !NSWorkspace.shared.open(destination) {
+                        await ask(
+                            "Couldn’t open AccessLint",
+                            "Visit \(destination.absoluteString) in your browser.", "Close")
                     }
                     return
                 }
