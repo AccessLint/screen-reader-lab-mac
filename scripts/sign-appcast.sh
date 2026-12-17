@@ -5,6 +5,7 @@ export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 : "${SPARKLE_PRIVATE_KEY:?Missing Sparkle EdDSA signing key}"
 key=$SPARKLE_PRIVATE_KEY
 unset SPARKLE_PRIVATE_KEY
+source "$(dirname "$0")/deployment-target.sh"
 cd "$(dirname "$0")/../.build"
 bin="$PWD/release-tools"
 cd release
@@ -19,6 +20,10 @@ read_feed() {
 
 [[ "$(read_feed '*[local-name()="bundleIdentifier"]')" = com.accesslint.screenreaderlab.mac ]] || exit 1
 [[ "$(read_feed 'item/*[local-name()="version"]')" = "$BUILD_NUMBER" ]] || exit 1
+[[ "$(read_feed 'item/*[local-name()="minimumSystemVersion"]')" = "$minimum_macos" ]] || {
+  echo "Sparkle must require macOS $minimum_macos." >&2
+  exit 1
+}
 [[ "$(read_feed 'item/enclosure/@url')" = "$prefix$archive" ]] || exit 1
 signature=$(read_feed 'item/enclosure/@*[local-name()="edSignature"]')
 [[ -n "$signature" ]] || {

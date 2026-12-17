@@ -3,15 +3,17 @@ set -euo pipefail
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 
 root=$(cd "$(dirname "$0")/.." && pwd -P)
+source "$root/scripts/deployment-target.sh"
 source_file="$root/Sources/HostedSetup.swift"
 menu_file="$root/Sources/ApplicationMenu.swift"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 "$root/scripts/prepare-sparkle.sh" "$work/sparkle"
-xcrun swiftc -parse-as-library -swift-version 6 -warnings-as-errors -F "$work/sparkle" -typecheck "$source_file" "$menu_file"
+xcrun swiftc -parse-as-library -swift-version 6 -warnings-as-errors -F "$work/sparkle" -typecheck "$root"/Sources/*.swift
 xcrun swiftc -parse-as-library -swift-version 6 -warnings-as-errors "$menu_file" "$root/Tests/ApplicationMenuTests.swift" -o "$work/menu-tests"
 "$work/menu-tests"
-xcrun swiftc -parse-as-library -swift-version 6 -warnings-as-errors -D PROBE "$source_file" -o "$work/probe"
+xcrun swiftc -parse-as-library -swift-version 6 -warnings-as-errors -target "$host_target" -D PROBE "$source_file" -o "$work/probe"
+verify_deployment_target "$work/probe"
 
 runtime="$work/Test Runtime"
 mkdir -p "$runtime/scripts"
