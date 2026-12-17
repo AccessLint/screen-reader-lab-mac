@@ -13,6 +13,8 @@ You’ll need an Apple silicon Mac that can run macOS 27 in a virtual machine. T
 
 Once you see **Connected to AccessLint**, you can close setup. Keep your Mac awake and the virtual Mac signed in.
 
+If setup shows **Waiting for DNS**, the Mac is already paired. Keep the virtual Mac signed in, wait a few minutes, then choose **Check Again**.
+
 ## License
 
 [MIT](LICENSE). Bundled dependencies retain their own licenses.

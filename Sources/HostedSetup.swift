@@ -88,6 +88,7 @@ private enum SetupFailure: String, Error, Decodable {
     case pairingFailed = "pairing_failed"
     case serviceStartFailed = "service_start_failed"
     case connectionUnconfirmed = "connection_unconfirmed"
+    case tunnelDNSUnavailable = "tunnel_dns_unavailable"
 
     var guidance: String {
         switch self {
@@ -125,6 +126,8 @@ private enum SetupFailure: String, Error, Decodable {
             "AccessLint approved this Mac. Sign in to the virtual Mac and try starting the service again."
         case .connectionUnconfirmed:
             "AccessLint couldn’t reach this Mac. Check your internet connection and keep the virtual Mac signed in."
+        case .tunnelDNSUnavailable:
+            "This Mac is paired, but the virtual Mac can’t look up its new AccessLint address in DNS yet. Keep the virtual Mac signed in and check again in a few minutes."
         }
     }
 }
@@ -197,6 +200,7 @@ private struct Runtime {
         let verificationURL: String?
         let connected: Bool?
         let code: SetupFailure?
+        let reason: String?
     }
 
     @concurrent
@@ -266,7 +270,12 @@ private struct Runtime {
         guard line.isEmpty, let result = terminal, process.terminationReason == .exit else {
             throw SetupFailure.runtimeUnavailable
         }
-        if result.type == "failed", let code = result.code { throw code }
+        if result.type == "failed", let code = result.code {
+            if code == .connectionUnconfirmed, result.reason == "dns" {
+                throw SetupFailure.tunnelDNSUnavailable
+            }
+            throw code
+        }
         guard process.terminationStatus == 0, result.code == nil else {
             throw SetupFailure.runtimeUnavailable
         }
@@ -309,6 +318,69 @@ private struct Runtime {
         ) {
             pendingCheck?.resume()
             pendingCheck = nil
+        }
+    }
+
+    @MainActor
+    private final class SetupPrompt: NSPanel {
+        private final class ActionButton: NSButton {
+            override var acceptsFirstResponder: Bool { isEnabled }
+        }
+
+        private var response: CheckedContinuation<NSApplication.ModalResponse, Never>?
+
+        init(title: String, detail: String, buttons: [String]) {
+            super.init(
+                contentRect: .zero, styleMask: [.titled, .miniaturizable], backing: .buffered,
+                defer: false)
+            self.title = title
+            hidesOnDeactivate = false
+            let instructions = NSTextField(wrappingLabelWithString: detail)
+            let width: CGFloat = 406
+            instructions.preferredMaxLayoutWidth = width
+            instructions.widthAnchor.constraint(equalToConstant: width).isActive = true
+            let actions = NSStackView(views: [NSView()])
+            for (index, label) in buttons.enumerated().reversed() {
+                let button = ActionButton(title: label, target: self, action: #selector(choose))
+                button.tag = NSApplication.ModalResponse.alertFirstButtonReturn.rawValue + index
+                if index == 0 {
+                    button.keyEquivalent = "\r"
+                    initialFirstResponder = button
+                }
+                actions.addArrangedSubview(button)
+            }
+            let stack = NSStackView(views: [instructions, actions])
+            actions.widthAnchor.constraint(equalTo: instructions.widthAnchor).isActive = true
+            stack.orientation = .vertical
+            stack.alignment = .leading
+            stack.spacing = 20
+            stack.edgeInsets = NSEdgeInsets(top: 20, left: 20, bottom: 20, right: 20)
+            contentView = stack
+            recalculateKeyViewLoop()
+            setContentSize(NSSize(width: width + 40, height: stack.fittingSize.height))
+            center()
+        }
+
+        func present() async -> NSApplication.ModalResponse {
+            defer { orderOut(nil) }
+            return await withCheckedContinuation { continuation in
+                response = continuation
+                NSApp.activate()
+                makeKeyAndOrderFront(nil)
+            }
+        }
+
+        @objc private func choose(_ sender: NSButton) {
+            finish(NSApplication.ModalResponse(rawValue: sender.tag))
+        }
+
+        override func cancelOperation(_ sender: Any?) {
+            finish(.cancel)
+        }
+
+        private func finish(_ result: NSApplication.ModalResponse) {
+            response?.resume(returning: result)
+            response = nil
         }
     }
 
@@ -593,14 +665,10 @@ private enum HostedSetup {
         private static func ask(
             _ title: String, _ detail: String, _ buttons: String?...
         )
-            -> NSApplication.ModalResponse
+            async -> NSApplication.ModalResponse
         {
-            let alert = NSAlert()
-            alert.messageText = title
-            alert.informativeText = detail
-            for case let button? in buttons { alert.addButton(withTitle: button) }
-            NSApp.activate()
-            return alert.runModal()
+            await SetupPrompt(title: title, detail: detail, buttons: buttons.compactMap { $0 })
+                .present()
         }
 
         private static func confirmDownload(_ size: String) async -> Bool {
@@ -608,7 +676,7 @@ private enum HostedSetup {
                 Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") == nil
                 ? nil : AppUpdates()
             while true {
-                switch ask(
+                switch await ask(
                     "Download macOS virtual machine?",
                     "Screen Reader Lab will install a macOS virtual machine on this device so that VoiceOver can run in an isolated environment.\n\n\(size)",
                     "Download", "Cancel", updates == nil ? nil : "Check for Updates…")
@@ -631,10 +699,10 @@ private enum HostedSetup {
                 guard await confirmDownload(size) else { return }
                 try await finishSetup(runtime)
             } catch SetupFailure.cancelled {
-                ask("Setup canceled", SetupFailure.cancelled.guidance, "Close")
+                await ask("Setup canceled", SetupFailure.cancelled.guidance, "Close")
             } catch {
                 let failure = error as? SetupFailure ?? .runtimeUnavailable
-                ask("Couldn’t finish setup", failure.guidance, "Close")
+                await ask("Couldn’t finish setup", failure.guidance, "Close")
             }
         }
 
@@ -646,7 +714,7 @@ private enum HostedSetup {
                     outcome = try await run(runtime, operation)
                 } catch SetupFailure.serviceNotPaused where operation == .setup {
                     guard
-                        ask(
+                        await ask(
                             "Check the existing connection?",
                             "A service is already configured on this virtual Mac. Check whether AccessLint can reach it.",
                             "Check Connection", "Cancel") == .alertFirstButtonReturn
@@ -654,14 +722,14 @@ private enum HostedSetup {
                     operation = .connect
                     continue
                 } catch let failure as SetupFailure where operation == .connect {
-                    guard retryPairing(failure) else { return }
+                    guard await retryPairing(failure) else { return }
                     continue
                 }
                 switch outcome {
                 case .permissionRequired(let permission):
                     let request =
                         permission == .appleScript ? "Open VoiceOver Utility" : "Request Access"
-                    switch ask(
+                    switch await ask(
                         permission.title, permission.instruction, request, "Check Again", "Cancel")
                     {
                     case .alertFirstButtonReturn: operation = .authorize(permission)
@@ -670,14 +738,14 @@ private enum HostedSetup {
                     }
                 case .verified:
                     guard
-                        ask(
+                        await ask(
                             "Connect this Mac to AccessLint?",
                             "VoiceOver is ready. Connect to let AccessLint run tests and show live previews on websites you approve.",
                             "Connect to AccessLint", "Not Now") == .alertFirstButtonReturn
                     else { return }
                     operation = .connect
                 case .connected:
-                    if ask(
+                    if await ask(
                         "Connected to AccessLint",
                         "Keep this Mac awake and the virtual Mac signed in. The service keeps running when you close setup.",
                         "Done", "Manage Websites") == .alertSecondButtonReturn
@@ -689,25 +757,29 @@ private enum HostedSetup {
             }
         }
 
-        private static func retryPairing(_ failure: SetupFailure) -> Bool {
+        private static func retryPairing(_ failure: SetupFailure) async -> Bool {
             switch failure {
             case .cancelled:
                 return false
             case .pairingRevoked:
-                if ask("Check this Mac in AccessLint", failure.guidance, "Open AccessLint", "Close")
+                if await ask(
+                    "Check this Mac in AccessLint", failure.guidance, "Open AccessLint", "Close")
                     == .alertFirstButtonReturn
                 {
                     NSWorkspace.shared.open(Pairing.approvalURL)
                 }
                 return false
             case .pairingDenied, .pairingExpired:
-                return ask("Mac approval required", failure.guidance, "Try Again", "Cancel")
+                return await ask("Mac approval required", failure.guidance, "Try Again", "Cancel")
+                    == .alertFirstButtonReturn
+            case .tunnelDNSUnavailable:
+                return await ask("Waiting for DNS", failure.guidance, "Check Again", "Close")
                     == .alertFirstButtonReturn
             case .connectionUnconfirmed:
-                return ask("Connection unconfirmed", failure.guidance, "Check Again", "Close")
+                return await ask("Connection unconfirmed", failure.guidance, "Check Again", "Close")
                     == .alertFirstButtonReturn
             default:
-                return ask(
+                return await ask(
                     "Couldn’t connect to AccessLint", failure.guidance, "Try Again", "Cancel")
                     == .alertFirstButtonReturn
             }
