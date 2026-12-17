@@ -13,6 +13,9 @@ xcrun swiftc -parse-as-library -swift-version 6 -warnings-as-errors -D PROBE "$s
 runtime="$work/Test Runtime"
 mkdir -p "$runtime/scripts"
 echo '{"interfaceVersion":1}' > "$runtime/release.json"
+if "$work/probe" "$runtime" 17 sync 2>"$work/error"; then exit 1; fi
+[[ "$(cat "$work/error")" = incompatible_version ]] || exit 1
+echo '{"interfaceVersion":1,"supportsWorkerSync":true}' > "$runtime/release.json"
 cat > "$runtime/scripts/screen-reader-lab" <<'LAUNCHER'
 #!/bin/bash
 set -eu
@@ -24,6 +27,56 @@ event() {
 }
 id=$3
 case "$4" in
+  sync)
+    [[ $5 = 17 ]] || exit 2
+    shift 5
+    event '"type":"progress","step":"checking"'
+    case "$SCENARIO" in
+      retry-busy|retry-locked|retry-desktop)
+        if [[ ! -e "$0.$SCENARIO" ]]; then
+          [[ "$*" = '--resume --request automation --preview' ]] || exit 2
+          touch "$0.$SCENARIO"
+          case "$SCENARIO" in
+            retry-busy) event '"type":"sync","state":"busy"'; exit 0 ;;
+            retry-locked) event '"type":"failed","code":"lifecycle_busy"'; exit 1 ;;
+            retry-desktop) event '"type":"failed","code":"desktop_unavailable"'; exit 1 ;;
+          esac
+        fi
+        SCENARIO=resume
+        ;;
+    esac
+    case "$SCENARIO" in
+      absent|stopped|unpaired|paused|busy)
+        [[ "$*" = --preview ]] || exit 2
+        event "\"type\":\"sync\",\"state\":\"$SCENARIO\""
+        ;;
+      current|update|start|resume|request|resume-request)
+        case "$SCENARIO" in
+          start) [[ "$*" = '--start --preview' ]] || exit 2 ;;
+          resume) [[ "$*" = '--resume --preview' ]] || exit 2 ;;
+          request) [[ "$*" = '--request automation --preview' ]] || exit 2 ;;
+          resume-request) [[ "$*" = '--resume --request accessibility --preview' ]] || exit 2 ;;
+          *) [[ "$*" = --preview ]] || exit 2 ;;
+        esac
+        if [[ "$SCENARIO" != current ]]; then
+          event '"type":"progress","step":"installing"'
+          event '"type":"progress","step":"updating"'
+        fi
+        event '"type":"progress","step":"connecting"'
+        event '"type":"sync","state":"connected"'
+        ;;
+      permission) event '"type":"permissionRequired","permission":"accessibility"' ;;
+      pairing) event '"type":"progress","step":"pairing"' ;;
+      creating) event '"type":"progress","step":"creating"' ;;
+      premature) event '"type":"sync","state":"connected"' ;;
+      invalid-state) event '"type":"sync","state":"paired"' ;;
+      incorrect-completion) event '"type":"completed","cursorVerified":true' ;;
+      *)
+        event "\"type\":\"failed\",\"code\":\"$SCENARIO\""
+        exit 1
+        ;;
+    esac
+    ;;
   setup)
     event '"type":"progress","step":"creating","diskPercent":42'
     event '"type":"permissionRequired","permission":"screen-recording"'
@@ -37,6 +90,7 @@ case "$4" in
     event '"type":"completed","cursorVerified":true'
     ;;
   connect)
+    [[ "$#" = 7 && $5 = --build && $6 = 17 ]] || exit 2
     event '"type":"progress","step":"pairing"'
     approval=https://app.accesslint.com/settings/voiceover_workers
     expires=$(( ($(date +%s) + 300) * 1000 ))
@@ -66,16 +120,50 @@ esac
 LAUNCHER
 chmod +x "$runtime/scripts/screen-reader-lab"
 
-[[ "$("$work/probe" "$runtime" setup)" = screen-recording ]] || exit 1
-[[ "$("$work/probe" "$runtime" authorize screen-recording)" = verified ]] || exit 1
-if "$work/probe" "$runtime" verify 2>"$work/error"; then
+probe() {
+  "$work/probe" "$runtime" 17 "$@"
+}
+
+for build in 0 01 -1 1234567890123456; do
+  if "$work/probe" "$runtime" "$build" sync 2>"$work/error"; then exit 1; fi
+  [[ "$(cat "$work/error")" = invalid_arguments ]] || exit 1
+done
+for scenario in absent stopped unpaired paused busy; do
+  [[ "$(SCENARIO=$scenario probe sync)" = "$scenario" ]] || exit 1
+done
+for scenario in current update; do
+  [[ "$(SCENARIO=$scenario probe sync)" = connected ]] || exit 1
+done
+[[ "$(SCENARIO=start probe sync --start)" = connected ]] || exit 1
+[[ "$(SCENARIO=resume probe sync --resume)" = connected ]] || exit 1
+[[ "$(SCENARIO=permission probe sync)" = accessibility ]] || exit 1
+[[ "$(SCENARIO=request probe sync --request automation)" = connected ]] || exit 1
+[[ "$(SCENARIO=resume-request probe sync --resume --request accessibility)" = connected ]] || exit 1
+for scenario in retry-busy retry-locked retry-desktop; do
+  [[ "$(SCENARIO=$scenario probe sync --resume --request automation)" = connected ]] || exit 1
+done
+for scenario in pairing creating premature invalid-state incorrect-completion worker_unknown \
+  update_failed update_rolled_back recovery_required connection_unconfirmed pairing_revoked; do
+  if SCENARIO=$scenario probe sync >"$work/output" 2>"$work/error"; then
+    echo "The app accepted an invalid sync result ($scenario)." >&2
+    exit 1
+  fi
+  case "$scenario" in
+    pairing|creating|premature|invalid-state|incorrect-completion) expected=runtime_unavailable ;;
+    *) expected=$scenario ;;
+  esac
+  [[ ! -s "$work/output" && "$(cat "$work/error")" = "$expected" ]] || exit 1
+done
+[[ "$(probe setup)" = screen-recording ]] || exit 1
+[[ "$(probe authorize screen-recording)" = verified ]] || exit 1
+if probe verify 2>"$work/error"; then
   echo 'The app accepted a response for another operation.' >&2
   exit 1
 fi
 [[ "$(cat "$work/error")" = runtime_unavailable ]] || exit 1
-[[ "$(SCENARIO=approved "$work/probe" "$runtime" connect)" = $'pairing\nconnected https://app.accesslint.com/settings/voiceover_workers/chat' ]] || exit 1
+[[ "$(SCENARIO=approved probe connect)" = $'pairing\nconnected https://app.accesslint.com/settings/voiceover_workers/chat' ]] || exit 1
 for scenario in denied expired wrong-origin cursor-only dns unconfirmed; do
-  if SCENARIO=$scenario "$work/probe" "$runtime" connect >"$work/output" 2>"$work/error"; then
+  if SCENARIO=$scenario probe connect >"$work/output" 2>"$work/error"; then
     echo "The app accepted an invalid connection ($scenario)." >&2
     exit 1
   fi
@@ -87,4 +175,4 @@ for scenario in denied expired wrong-origin cursor-only dns unconfirmed; do
     *) [[ ! -s "$work/output" && "$(cat "$work/error")" = runtime_unavailable ]] || exit 1 ;;
   esac
 done
-echo 'Setup and pairing passed with a simulated runtime.'
+echo 'Worker updates, setup and pairing passed with a simulated runtime.'

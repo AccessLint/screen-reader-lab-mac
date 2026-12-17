@@ -25,7 +25,7 @@ if [[ ${1:-} == --release ]]; then
 fi
 input=${1:-"$out/runtime"}
 
-if [[ ! "$build" =~ ^[1-9][0-9]*$ || ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+if [[ ! "$build" =~ ^[1-9][0-9]{0,14}$ || ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   echo "Use a positive integer for BUILD_NUMBER and a MARKETING_VERSION like 0.1.0." >&2
   exit 2
 fi
@@ -71,6 +71,10 @@ mkdir -p "$contents/MacOS" "$runtime"
 }
 [[ "$(plutil -extract supportsPairing raw -expect bool -o - "$runtime/release.json")" = true ]] || {
   echo "Use a hosted runtime that supports in-app pairing." >&2
+  exit 1
+}
+[[ "$(plutil -extract supportsWorkerSync raw -expect bool -o - "$runtime/release.json")" = true ]] || {
+  echo "Use a hosted runtime that supports automatic worker updates." >&2
   exit 1
 }
 [[ -x "$runtime/scripts/screen-reader-lab" && -f "$runtime/host/hosted.sh" ]] || {
