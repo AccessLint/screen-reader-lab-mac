@@ -919,7 +919,8 @@ private enum HostedSetup {
         }
 
         private enum ShutdownEvent {
-            case finished(Bool), timedOut, stopWaiting
+            case finished(Bool)
+            case timedOut, stopWaiting
         }
 
         private static func confirmStop(_ runtime: Runtime) async -> Bool {
