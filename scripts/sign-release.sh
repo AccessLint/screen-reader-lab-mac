@@ -15,7 +15,7 @@ plist="$app/Contents/Info.plist"
 [[ "$(plutil -extract CFBundleShortVersionString raw -o - "$plist")" = "$MARKETING_VERSION" ]] || exit 1
 [[ "$(plutil -extract CFBundleVersion raw -o - "$plist")" = "$BUILD_NUMBER" ]] || exit 1
 
-work=$(mktemp -d)
+work=$(mktemp -d "${RUNNER_TEMP:-$TMPDIR}/screen-reader-lab.XXXXXXXX")
 keychain="$work/release.keychain-db"
 cleanup() {
   security delete-keychain "$keychain" >/dev/null 2>&1 || true
@@ -27,12 +27,18 @@ printf '%s' "$VOICEOVER_CERTIFICATE_BASE64" | base64 -D > "$work/certificate.p12
 printf '%s' "$VOICEOVER_NOTARY_KEY_BASE64" | base64 -D > "$work/notary.p8"
 unset VOICEOVER_CERTIFICATE_BASE64 VOICEOVER_NOTARY_KEY_BASE64
 password=$(openssl rand -hex 32)
+search_list=("$keychain")
+while IFS= read -r path; do
+  search_list+=("$path")
+done < <(security list-keychains -d user | sed -E 's/^[[:space:]]*"//; s/"$//')
 security create-keychain -p "$password" "$keychain"
+security set-keychain-settings -lut 3600 "$keychain"
 security unlock-keychain -p "$password" "$keychain"
 security import "$work/certificate.p12" -k "$keychain" -P "$VOICEOVER_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
 unset VOICEOVER_CERTIFICATE_PASSWORD
 security set-key-partition-list -S apple-tool:,apple: -k "$password" "$keychain" >/dev/null
 unset password
+security list-keychains -d user -s "${search_list[@]}"
 identity=$(security find-identity -v -p codesigning "$keychain" | awk '/"Developer ID Application: / {print $2}')
 [[ "$identity" =~ ^[0-9A-Fa-f]{40}$ ]] || {
   echo "Expected one valid Developer ID Application identity." >&2
@@ -40,7 +46,7 @@ identity=$(security find-identity -v -p codesigning "$keychain" | awk '/"Develop
 }
 
 sign() {
-  codesign --force --timestamp --options runtime --keychain "$keychain" --sign "$identity" "$@"
+  codesign --force --timestamp --options runtime --sign "$identity" "$@"
 }
 
 umask 022
