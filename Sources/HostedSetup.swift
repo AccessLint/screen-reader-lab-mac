@@ -244,31 +244,20 @@ private struct Runtime {
         case verified, connected
     }
 
-    struct Shutdown {
-        enum Result {
-            case stopped, failed, timedOut, cancelled
-        }
-
-        let process: Process
-
-        @MainActor
-        func wait(stopWaiting: () -> Bool = { false }) async -> Result {
-            let deadline = ContinuousClock.now + .seconds(60)
-            while process.isRunning {
-                if stopWaiting() { return .cancelled }
-                guard ContinuousClock.now < deadline else { return .timedOut }
-                do {
-                    try await Task.sleep(for: .milliseconds(100))
-                } catch {
-                    return .cancelled
-                }
+    private func launch(_ process: Process) throws -> AsyncStream<Int32> {
+        let (statuses, continuation) = AsyncStream.makeStream(of: Int32.self)
+        process.terminationHandler = { finished in
+            if finished.terminationReason == .exit {
+                continuation.yield(finished.terminationStatus)
             }
-            return process.terminationReason == .exit && process.terminationStatus == 0
-                ? .stopped : .failed
+            continuation.finish()
         }
+        try process.run()
+        return statuses
     }
 
-    func stopVirtualMac() -> Shutdown? {
+    @concurrent
+    func stopVirtualMac() async -> Bool {
         let process = Process()
         process.executableURL = root.appending(path: "scripts/screen-reader-lab")
         process.arguments = ["hosted", "stop"]
@@ -276,11 +265,11 @@ private struct Runtime {
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         do {
-            try process.run()
+            var exitStatus = try launch(process).makeAsyncIterator()
+            return await exitStatus.next() == 0
         } catch {
-            return nil
+            return false
         }
-        return Shutdown(process: process)
     }
 
     private struct Event: Decodable {
@@ -347,7 +336,7 @@ private struct Runtime {
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
-        try process.run()
+        var exitStatus = try launch(process).makeAsyncIterator()
         defer {
             if process.isRunning { kill(process.processIdentifier, SIGUSR1) }
         }
@@ -405,10 +394,7 @@ private struct Runtime {
                 throw SetupFailure.runtimeUnavailable
             }
         }
-        while process.isRunning {
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        guard line.isEmpty, let result = terminal, process.terminationReason == .exit else {
+        guard let status = await exitStatus.next(), line.isEmpty, let result = terminal else {
             throw SetupFailure.runtimeUnavailable
         }
         if result.type == "failed", let code = result.code {
@@ -417,7 +403,7 @@ private struct Runtime {
             }
             throw code
         }
-        guard process.terminationStatus == 0, result.code == nil else {
+        guard status == 0, result.code == nil else {
             throw SetupFailure.runtimeUnavailable
         }
         switch result.type {
@@ -775,15 +761,18 @@ private struct Runtime {
                 step == .provisioning || step == .connecting ? "Stop Waiting" : "Cancel"
         }
 
-        func showStopping() {
+        private var stopWaiting: (() -> Void)?
+
+        func showStopping(stopWaiting: @escaping () -> Void) {
+            self.stopWaiting = stopWaiting
             title = "Stopping the virtual Mac…"
             cancelButton.title = "Stop Waiting"
-            cancelButton.action = #selector(stopWaiting)
+            cancelButton.action = #selector(endWait)
             makeKeyAndOrderFront(nil)
         }
 
-        @objc private func stopWaiting() {
-            cancelRequested = true
+        @objc private func endWait() {
+            stopWaiting?()
         }
 
         func quit() {
@@ -814,6 +803,7 @@ private struct Runtime {
 private enum HostedSetup {
     #if PROBE
         static func main() async {
+            alarm(10)
             do {
                 let (runtime, operation) = try await probe()
                 let outcome = try await runtime.run(
@@ -846,8 +836,7 @@ private enum HostedSetup {
             let operation: Operation
             switch arguments.popFirst() {
             case "stop" where arguments.isEmpty:
-                guard let shutdown = runtime.stopVirtualMac() else { exit(1) }
-                exit(await shutdown.wait() == .stopped ? 0 : 1)
+                exit(await runtime.stopVirtualMac() ? 0 : 1)
             case "sync":
                 var sync = Operation.sync(.inspect)
                 if arguments.first == "--start" {
@@ -929,6 +918,10 @@ private enum HostedSetup {
             return .cancel
         }
 
+        private enum ShutdownEvent {
+            case finished(Bool), timedOut, stopWaiting
+        }
+
         private static func confirmStop(_ runtime: Runtime) async -> Bool {
             let prompt = SetupPrompt(
                 title: "Stop the virtual Mac?",
@@ -939,33 +932,45 @@ private enum HostedSetup {
                 return false
             }
             runningMac = nil
-            if await waitForShutdown(runtime) == .failed && !menu.quitRequested {
-                await ask(
-                    "Couldn’t confirm shutdown",
-                    "Check the virtual Mac and wait for any test and cleanup to finish. Reopen Screen Reader Lab to try again.",
-                    "Close")
+            let (events, continuation) = AsyncStream.makeStream(of: ShutdownEvent.self)
+            defer { continuation.finish() }
+            Task {
+                let stopped = await runtime.stopVirtualMac()
+                continuation.yield(.finished(stopped))
             }
-            return true
-        }
-
-        private static func waitForShutdown(_ runtime: Runtime) async -> Runtime.Shutdown.Result {
-            guard let shutdown = runtime.stopVirtualMac() else { return .failed }
+            var iterator = events.makeAsyncIterator()
             while !menu.quitRequested {
                 let panel = SetupPanel(imageSize: nil)
-                panel.showStopping()
-                menu.cancelSetup = panel.quit
-                let result = await shutdown.wait { panel.cancelRequested }
+                let stopWaiting: () -> Void = { continuation.yield(.stopWaiting) }
+                panel.showStopping(stopWaiting: stopWaiting)
+                menu.cancelSetup = stopWaiting
+                let timeout = Task {
+                    try await Task.sleep(for: .seconds(60))
+                    continuation.yield(.timedOut)
+                }
+                let event = await iterator.next()
+                timeout.cancel()
                 menu.cancelSetup = nil
                 panel.dismiss()
-                guard result == .timedOut else { return result }
-                guard
+                switch event {
+                case .finished(false):
                     await ask(
-                        "Still waiting for shutdown",
-                        "Screen Reader Lab hasn’t confirmed that the virtual Mac stopped. Shutdown can continue in the background. Reopen Screen Reader Lab later to check its status.",
-                        "Keep Waiting", "Stop Waiting") == .alertFirstButtonReturn
-                else { return .cancelled }
+                        "Couldn’t confirm shutdown",
+                        "Check the virtual Mac and wait for any test and cleanup to finish. Reopen Screen Reader Lab to try again.",
+                        "Close")
+                    return true
+                case .timedOut:
+                    guard
+                        await ask(
+                            "Still waiting for shutdown",
+                            "Screen Reader Lab hasn’t confirmed that the virtual Mac stopped. Shutdown can continue in the background. Reopen Screen Reader Lab later to check its status.",
+                            "Keep Waiting", "Stop Waiting") == .alertFirstButtonReturn
+                    else { return true }
+                case .finished(true), .stopWaiting, nil:
+                    return true
+                }
             }
-            return .cancelled
+            return true
         }
 
         private static let updates =
