@@ -103,7 +103,10 @@ xcrun swiftc -parse-as-library -swift-version 6 -F "$contents/Frameworks" -frame
   -Xlinker -rpath -Xlinker @executable_path/../Frameworks \
   "$root/Sources/HostedSetup.swift" -o "$contents/MacOS/HostedSetup"
 plist="$contents/Info.plist"
-plutil -create xml1 "$plist"
+xcrun actool "$root/Resources/AppIcon.icon" --app-icon AppIcon \
+  --platform macosx --target-device mac --minimum-deployment-target 26.0 \
+  --compile "$contents/Resources" --output-partial-info-plist "$plist" \
+  --output-format human-readable-text --warnings --notices
 plutil -insert CFBundleExecutable -string HostedSetup "$plist"
 plutil -insert CFBundleIdentifier -string "$identifier" "$plist"
 plutil -insert CFBundleName -string "${name%.app}" "$plist"
