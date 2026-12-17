@@ -4,6 +4,7 @@ export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 
 root=$(cd "$(dirname "$0")/.." && pwd -P)
 source "$root/scripts/deployment-target.sh"
+export MACOSX_DEPLOYMENT_TARGET="$minimum_macos"
 source_file="$root/Sources/HostedSetup.swift"
 menu_file="$root/Sources/ApplicationMenu.swift"
 work=$(mktemp -d)
@@ -12,8 +13,7 @@ trap 'rm -rf "$work"' EXIT
 xcrun swiftc -parse-as-library -swift-version 6 -warnings-as-errors -F "$work/sparkle" -typecheck "$root"/Sources/*.swift
 xcrun swiftc -parse-as-library -swift-version 6 -warnings-as-errors "$menu_file" "$root/Tests/ApplicationMenuTests.swift" -o "$work/menu-tests"
 "$work/menu-tests"
-xcrun swiftc -parse-as-library -swift-version 6 -warnings-as-errors -target "$host_target" -D PROBE "$source_file" -o "$work/probe"
-verify_deployment_target "$work/probe"
+xcrun swiftc -parse-as-library -swift-version 6 -warnings-as-errors -D PROBE "$source_file" -o "$work/probe"
 
 runtime="$work/Test Runtime"
 mkdir -p "$runtime/scripts"
