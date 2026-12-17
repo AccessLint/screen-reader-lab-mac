@@ -449,10 +449,6 @@ private struct Runtime {
             case checkForUpdates, stopVirtualMac
         }
 
-        private final class ActionButton: NSButton {
-            override var acceptsFirstResponder: Bool { isEnabled }
-        }
-
         private var response: CheckedContinuation<Response, Never>?
 
         init(title: String, detail: String, buttons: [String]) {
@@ -463,10 +459,11 @@ private struct Runtime {
             hidesOnDeactivate = false
             let actions = NSStackView(views: [NSView()])
             for (index, label) in buttons.enumerated().reversed() {
-                let button = ActionButton(title: label, target: self, action: #selector(choose))
+                let button = SetupButton(title: label, target: self, action: #selector(choose))
                 button.tag = NSApplication.ModalResponse.alertFirstButtonReturn.rawValue + index
                 if index == 0 {
                     button.keyEquivalent = "\r"
+                    button.keyEquivalentModifierMask = []
                     initialFirstResponder = button
                 }
                 actions.addArrangedSubview(button)
@@ -513,14 +510,23 @@ private struct Runtime {
     @MainActor
     private final class PairingPanel: NSPanel {
         private let pairing: Pairing
-        private let code = NSTextField(labelWithString: "")
+        private let cancelButton: SetupButton
+        private let code = VerificationCodeField(labelWithString: "")
         private let expiry = NSTextField(labelWithString: "")
-        private let copyButton = NSButton(title: "Copy", target: nil, action: nil)
-        private let openButton = NSButton(title: "Open AccessLint", target: nil, action: nil)
+        private let copyButton = SetupButton(title: "Copy", target: nil, action: nil)
+        private let openButton = SetupButton(title: "Open AccessLint", target: nil, action: nil)
         private var copiedChange: Int?
         private var expiration: Task<Void, Never>?
 
+        private final class VerificationCodeField: NSTextField {
+            override func accessibilityValue() -> String? {
+                stringValue.map(String.init).joined(separator: " ")
+            }
+        }
+
         init(_ pairing: Pairing, cancel: NSButton) {
+            cancelButton = SetupButton(
+                title: "Cancel", target: cancel.target, action: cancel.action)
             self.pairing = pairing
             super.init(
                 contentRect: .zero, styleMask: [.titled, .miniaturizable], backing: .buffered,
@@ -537,10 +543,10 @@ private struct Runtime {
             code.stringValue = pairing.userCode
             code.font = .monospacedSystemFont(ofSize: 26, weight: .medium)
             code.setAccessibilityLabel("Verification code")
-            code.setAccessibilityValue(pairing.userCode.map(String.init).joined(separator: " "))
             copyButton.target = self
             copyButton.action = #selector(copyCode)
             copyButton.keyEquivalent = "c"
+            copyButton.keyEquivalentModifierMask = .command
             copyButton.setAccessibilityLabel("Copy verification code")
             expiry.stringValue =
                 "Expires at \(pairing.expiresAt.formatted(date: .omitted, time: .standard))"
@@ -548,10 +554,11 @@ private struct Runtime {
             openButton.target = self
             openButton.action = #selector(openAccessLint)
             openButton.keyEquivalent = "\r"
-            let close = NSButton(title: "Cancel", target: cancel.target, action: cancel.action)
-            close.keyEquivalent = "\u{1b}"
+            openButton.keyEquivalentModifierMask = []
+            cancelButton.keyEquivalent = "\u{1b}"
+            cancelButton.keyEquivalentModifierMask = []
             let row = NSStackView(views: [code, copyButton])
-            let actions = NSStackView(views: [NSView(), close, openButton])
+            let actions = NSStackView(views: [NSView(), cancelButton, openButton])
             let stack = NSStackView(views: [instructions, row, expiry, actions])
             actions.widthAnchor.constraint(equalTo: instructions.widthAnchor).isActive = true
             stack.orientation = .vertical
@@ -566,6 +573,10 @@ private struct Runtime {
                 guard !Task.isCancelled else { return }
                 self?.expire()
             }
+            initialFirstResponder = copyButton
+            copyButton.nextKeyView = openButton
+            openButton.nextKeyView = cancelButton
+            cancelButton.nextKeyView = copyButton
         }
 
         @objc private func copyCode() {
@@ -575,12 +586,7 @@ private struct Runtime {
             if clipboard.setString(pairing.userCode, forType: .string) {
                 copiedChange = clipboard.changeCount
                 copyButton.title = "Copied"
-                NSAccessibility.post(
-                    element: self, notification: .announcementRequested,
-                    userInfo: [
-                        .announcement: "Verification code copied",
-                        .priority: NSAccessibilityPriorityLevel.medium.rawValue,
-                    ])
+                announce("Verification code copied")
             }
         }
 
@@ -588,7 +594,17 @@ private struct Runtime {
             guard pairing.expiresAt > Date.now else { return expire() }
             if !NSWorkspace.shared.open(Pairing.approvalURL) {
                 expiry.stringValue = "Visit app.accesslint.com → Settings → Connect a Mac."
+                announce(expiry.stringValue)
             }
+        }
+
+        private func announce(_ message: String) {
+            NSAccessibility.post(
+                element: self, notification: .announcementRequested,
+                userInfo: [
+                    .announcement: message,
+                    .priority: NSAccessibilityPriorityLevel.medium.rawValue,
+                ])
         }
 
         private func clearClipboard() {
@@ -599,12 +615,15 @@ private struct Runtime {
         }
 
         private func expire() {
+            guard copyButton.isEnabled else { return }
             clearClipboard()
             code.stringValue = ""
-            code.setAccessibilityValue("")
             copyButton.isEnabled = false
             openButton.isEnabled = false
             expiry.stringValue = "This code has expired."
+            initialFirstResponder = cancelButton
+            makeFirstResponder(cancelButton)
+            announce(expiry.stringValue)
         }
 
         func dismiss() {
@@ -620,7 +639,7 @@ private struct Runtime {
         private let amount = NSTextField(labelWithString: "")
         private let percentage = NSTextField(labelWithString: "")
         private let imageSize: Runtime.ImageSize?
-        private let cancelButton = NSButton(title: "Cancel", target: nil, action: nil)
+        private let cancelButton = SetupButton(title: "Cancel", target: nil, action: nil)
         private var launcher: Process?
         private var retry: Task<Void, Never>?
         private var approval: PairingPanel?
@@ -648,9 +667,11 @@ private struct Runtime {
             cancelButton.frame = NSRect(x: 334, y: 26, width: 98, height: 34)
             cancelButton.target = self
             cancelButton.action = #selector(cancelSetup)
+            cancelButton.keyEquivalentModifierMask = []
             cancelButton.keyEquivalent = "\u{1b}"
             contentView?.addSubview(cancelButton)
             center()
+            initialFirstResponder = cancelButton
         }
 
         func dismiss() {
@@ -662,6 +683,7 @@ private struct Runtime {
             guard !cancelRequested else { return false }
             launcher = nil
             title = "Waiting for the virtual Mac…"
+            indicator.setAccessibilityLabel(title)
             amount.stringValue = "Checking again in a few seconds."
             cancelButton.isEnabled = true
             cancelButton.title = "Later"
@@ -730,7 +752,6 @@ private struct Runtime {
             if !indicator.isIndeterminate {
                 indicator.isIndeterminate = true
                 indicator.frame.origin.y = 33
-                indicator.setAccessibilityLabel("Setup progress")
                 indicator.startAnimation(nil)
                 amount.stringValue = ""
                 percentage.stringValue = ""
@@ -746,6 +767,7 @@ private struct Runtime {
                 case .provisioning: "Mac approved. Setting up the connection…"
                 case .connecting: "Checking the connection to AccessLint…"
                 }
+            indicator.setAccessibilityLabel(title)
             cancelButton.title =
                 step == .provisioning || step == .connecting ? "Stop Waiting" : "Cancel"
         }
@@ -777,6 +799,11 @@ private struct Runtime {
                 kill(launcher.processIdentifier, SIGUSR1)
             }
         }
+    }
+
+    @MainActor
+    private final class SetupButton: NSButton {
+        override var acceptsFirstResponder: Bool { isEnabled }
     }
 #endif
 
