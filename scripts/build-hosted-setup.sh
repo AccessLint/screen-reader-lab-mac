@@ -105,7 +105,7 @@ cp "$staging/sparkle/LICENSE" "$contents/Resources/Sparkle-LICENSE.txt"
 cp "$root/LICENSE" "$contents/Resources/LICENSE.txt"
 xcrun swiftc -parse-as-library -swift-version 6 -F "$contents/Frameworks" -framework Sparkle \
   -Xlinker -rpath -Xlinker @executable_path/../Frameworks \
-  "$root/Sources/HostedSetup.swift" -o "$contents/MacOS/HostedSetup"
+  "$root/Sources/HostedSetup.swift" "$root/Sources/ApplicationMenu.swift" -o "$contents/MacOS/HostedSetup"
 plist="$contents/Info.plist"
 xcrun actool "$root/Resources/AppIcon.icon" --app-icon AppIcon \
   --platform macosx --target-device mac --minimum-deployment-target 26.0 \
