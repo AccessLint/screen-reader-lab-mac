@@ -944,6 +944,37 @@ private enum HostedSetup {
             }
         }
 
+        private static func confirmDownload(_ image: Runtime.ImageSize?) async -> Bool {
+            let size = image?.downloadDescription ?? "The download is tens of gigabytes."
+            while !menu.quitRequested {
+                let capacity = DownloadCapacity(
+                    downloadBytes: image?.downloadBytes, diskBytes: image?.uncompressedDiskBytes,
+                    availableBytes: await DownloadCapacity.availableBytes())
+                let warning: String
+                switch capacity {
+                case .sufficient:
+                    return await ask(
+                        "Download macOS virtual machine?",
+                        "Screen Reader Lab will install a macOS virtual machine on this device so that VoiceOver can run in an isolated environment.\n\n\(size)",
+                        "Download", "Cancel") == .alertFirstButtonReturn
+                case .low(let available):
+                    let free = available.formatted(.byteCount(style: .decimal))
+                    warning = "The volume for your virtual Mac has \(free) available. Free up space and check again. A cached or partial download may need less space."
+                case .unknown:
+                    warning = "Screen Reader Lab couldn’t confirm there’s enough space. Check storage on this Mac before downloading."
+                }
+                switch await ask(
+                    "Check storage before downloading macOS", "\(size)\n\n\(warning)",
+                    "Check Again", "Download Anyway", "Cancel")
+                {
+                case .alertFirstButtonReturn: continue
+                case .alertSecondButtonReturn: return true
+                default: return false
+                }
+            }
+            return false
+        }
+
         private static func finishSetup(_ runtime: Runtime) async throws {
             var operation = Operation.sync(.inspect)
             var pairingAgain = false
@@ -951,6 +982,13 @@ private enum HostedSetup {
                 let outcome: Runtime.Outcome
                 do {
                     outcome = try await run(runtime, operation)
+                } catch SetupFailure.creationFailed where operation == .setup {
+                    guard await ask(
+                        "Couldn’t create the virtual Mac", SetupFailure.creationFailed.guidance,
+                        "Check Again", "Cancel") == .alertFirstButtonReturn
+                    else { return }
+                    operation = .sync(.inspect)
+                    continue
                 } catch SetupFailure.serviceNotPaused where operation == .setup {
                     operation = .sync(.inspect)
                     continue
@@ -968,15 +1006,7 @@ private enum HostedSetup {
                 }
                 switch outcome {
                 case .sync(.absent):
-                    let size =
-                        runtime.imageSize?.downloadDescription
-                        ?? "The download is tens of gigabytes."
-                    guard
-                        await ask(
-                            "Download macOS virtual machine?",
-                            "Screen Reader Lab will install a macOS virtual machine on this device so that VoiceOver can run in an isolated environment.\n\n\(size)",
-                            "Download", "Cancel") == .alertFirstButtonReturn
-                    else { return }
+                    guard await confirmDownload(runtime.imageSize) else { return }
                     operation = .setup
                 case .sync(.stopped):
                     guard
