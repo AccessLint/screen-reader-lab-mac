@@ -16,6 +16,9 @@ echo '{"interfaceVersion":1}' > "$runtime/release.json"
 if "$work/probe" "$runtime" 17 sync 2>"$work/error"; then exit 1; fi
 [[ "$(cat "$work/error")" = incompatible_version ]] || exit 1
 echo '{"interfaceVersion":1,"supportsWorkerSync":true}' > "$runtime/release.json"
+if "$work/probe" "$runtime" 17 sync --renew 2>"$work/error"; then exit 1; fi
+[[ "$(cat "$work/error")" = incompatible_version ]] || exit 1
+echo '{"interfaceVersion":1,"supportsWorkerSync":true,"supportsPairingRenewal":true}' > "$runtime/release.json"
 cat > "$runtime/scripts/screen-reader-lab" <<'LAUNCHER'
 #!/bin/bash
 set -eu
@@ -46,7 +49,30 @@ case "$4" in
         ;;
     esac
     case "$SCENARIO" in
-      absent|stopped|unpaired|paused|busy)
+      renew|renew-busy)
+        [[ "$*" = '--renew --preview' ]] || exit 2
+        if [[ "$SCENARIO" = renew-busy ]]; then
+          event '"type":"failed","code":"desktop_unavailable"'
+          exit 1
+        fi
+        event '"type":"progress","step":"updating"'
+        event '"type":"sync","state":"unpaired"'
+        ;;
+      busy-revoked)
+        [[ "$*" = --preview ]] || exit 2
+        if [[ -e "$0.busy-revoked" ]]; then
+          event '"type":"failed","code":"pairing_revoked"'
+          exit 1
+        fi
+        touch "$0.busy-revoked"
+        event '"type":"sync","state":"busy"'
+        ;;
+      busy)
+        echo attempt >> "$0.busy"
+        [[ "$(grep -c attempt "$0.busy")" -le 13 ]] || exit 2
+        event '"type":"sync","state":"busy"'
+        ;;
+      absent|stopped|unpaired|paused)
         [[ "$*" = --preview ]] || exit 2
         event "\"type\":\"sync\",\"state\":\"$SCENARIO\""
         ;;
@@ -128,7 +154,7 @@ for build in 0 01 -1 1234567890123456; do
   if "$work/probe" "$runtime" "$build" sync 2>"$work/error"; then exit 1; fi
   [[ "$(cat "$work/error")" = invalid_arguments ]] || exit 1
 done
-for scenario in absent stopped unpaired paused busy; do
+for scenario in absent stopped unpaired paused; do
   [[ "$(SCENARIO=$scenario probe sync)" = "$scenario" ]] || exit 1
 done
 for scenario in current update; do
@@ -136,6 +162,14 @@ for scenario in current update; do
 done
 [[ "$(SCENARIO=start probe sync --start)" = connected ]] || exit 1
 [[ "$(SCENARIO=resume probe sync --resume)" = connected ]] || exit 1
+[[ "$(SCENARIO=renew probe sync --renew)" = unpaired ]] || exit 1
+if SCENARIO=renew-busy probe sync --renew 2>"$work/error"; then exit 1; fi
+[[ "$(cat "$work/error")" = desktop_unavailable ]] || exit 1
+if SCENARIO=busy-revoked probe sync 2>"$work/error"; then exit 1; fi
+[[ "$(cat "$work/error")" = pairing_revoked ]] || exit 1
+if SCENARIO=busy probe sync 2>"$work/error"; then exit 1; fi
+[[ "$(cat "$work/error")" = desktop_unavailable ]] || exit 1
+[[ "$(grep -c attempt "$runtime/scripts/screen-reader-lab.busy")" = 13 ]] || exit 1
 [[ "$(SCENARIO=permission probe sync)" = accessibility ]] || exit 1
 [[ "$(SCENARIO=request probe sync --request automation)" = connected ]] || exit 1
 [[ "$(SCENARIO=resume-request probe sync --resume --request accessibility)" = connected ]] || exit 1
