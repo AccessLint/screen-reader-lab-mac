@@ -1,8 +1,16 @@
 import AppKit
 
 @MainActor
+protocol UpdatePreferences: AnyObject {
+    var automaticallyChecksForUpdates: Bool { get set }
+    var canCheckForUpdates: Bool { get }
+}
+
+@MainActor
 final class ApplicationMenu: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     let websites: URL
+    var updatePreferences: (any UpdatePreferences)?
+    private lazy var settings = SettingsWindow(updates: updatePreferences)
     var checkForUpdates: (() -> Void)?
     var stopVirtualMac: (() -> Void)?
     var cancelSetup: (() -> Void)?
@@ -25,6 +33,9 @@ final class ApplicationMenu: NSObject, NSApplicationDelegate, NSMenuItemValidati
             action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)),
             keyEquivalent: "")
         menu.addItem(.separator())
+        menu.addItem(
+            withTitle: "Settings…", action: #selector(showSettings(_:)), keyEquivalent: ","
+        ).target = self
         menu.addItem(
             withTitle: "Check for Updates…", action: #selector(check(_:)), keyEquivalent: ""
         ).target = self
@@ -59,10 +70,15 @@ final class ApplicationMenu: NSObject, NSApplicationDelegate, NSMenuItemValidati
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {
-        case #selector(check(_:)): checkForUpdates != nil
+        case #selector(check(_:)):
+            checkForUpdates != nil && updatePreferences?.canCheckForUpdates != false
         case #selector(stop(_:)): stopVirtualMac != nil
         default: true
         }
+    }
+
+    @objc private func showSettings(_ sender: Any?) {
+        settings.show()
     }
 
     @objc private func check(_ sender: Any?) {
@@ -86,5 +102,92 @@ final class ApplicationMenu: NSObject, NSApplicationDelegate, NSMenuItemValidati
         quitRequested = true
         cancelSetup()
         return .terminateLater
+    }
+}
+
+@MainActor
+private final class SettingsWindow: NSWindow {
+    private let updates: (any UpdatePreferences)?
+    private let automatic = NSButton(
+        checkboxWithTitle: "Automatically check for updates", target: nil, action: nil)
+    private let storage = URL.applicationSupportDirectory.appending(
+        path: "AccessLint/VoiceOverVM/hosted", directoryHint: .isDirectory)
+    private let reveal = NSButton(title: "Show Storage in Finder", target: nil, action: nil)
+
+    init(updates: (any UpdatePreferences)?) {
+        self.updates = updates
+        super.init(
+            contentRect: .zero, styleMask: [.titled, .closable, .miniaturizable],
+            backing: .buffered, defer: false)
+        title = "Settings"
+        isReleasedWhenClosed = false
+        let stack = NSStackView()
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 8
+        stack.edgeInsets = NSEdgeInsets(top: 20, left: 20, bottom: 20, right: 20)
+        let width: CGFloat = 410
+        func section(_ title: String, _ detail: String) {
+            if let previous = stack.arrangedSubviews.last {
+                stack.setCustomSpacing(20, after: previous)
+            }
+            let heading = NSTextField(labelWithString: title)
+            heading.font = .boldSystemFont(ofSize: NSFont.systemFontSize)
+            stack.addArrangedSubview(heading)
+            let text = NSTextField(wrappingLabelWithString: detail)
+            text.preferredMaxLayoutWidth = width
+            text.widthAnchor.constraint(equalToConstant: width).isActive = true
+            stack.addArrangedSubview(text)
+        }
+        section(
+            "Background testing",
+            "Quitting setup leaves the virtual Mac running. Keep this Mac awake and the virtual Mac signed in for tests. To pause testing and shut it down, choose Screen Reader Lab → Stop Virtual Mac…"
+        )
+        section(
+            "Storage",
+            "Setup saves the virtual disk and image cache on this Mac. Stopping the virtual Mac or disconnecting it from AccessLint keeps both. Deleting the virtual disk removes the virtual Mac and its data."
+        )
+        reveal.target = self
+        reveal.action = #selector(showStorage)
+        stack.addArrangedSubview(reveal)
+        if updates != nil {
+            section(
+                "App updates",
+                "Choose Screen Reader Lab → Check for Updates… to check manually. Automatic checks run only while the app is open. You choose when to install."
+            )
+            automatic.target = self
+            automatic.action = #selector(changeAutomaticChecks)
+            stack.addArrangedSubview(automatic)
+        } else {
+            section("App updates", "This build doesn’t include an update feed.")
+        }
+        contentView = stack
+        setContentSize(NSSize(width: width + 40, height: stack.fittingSize.height))
+        recalculateKeyViewLoop()
+        center()
+    }
+
+    func show() {
+        automatic.state = updates?.automaticallyChecksForUpdates == true ? .on : .off
+        makeKeyAndOrderFront(nil)
+    }
+
+    @objc private func changeAutomaticChecks() {
+        updates?.automaticallyChecksForUpdates = automatic.state == .on
+    }
+
+    @objc private func showStorage() {
+        var directory: ObjCBool = false
+        if FileManager.default.fileExists(atPath: storage.path, isDirectory: &directory),
+            directory.boolValue
+        {
+            NSWorkspace.shared.activateFileViewerSelecting([storage])
+        } else {
+            let alert = NSAlert()
+            alert.messageText = "Storage folder unavailable"
+            alert.informativeText =
+                "Setup creates this folder when preparing the virtual Mac.\n\n\(storage.path)"
+            alert.beginSheetModal(for: self)
+        }
     }
 }

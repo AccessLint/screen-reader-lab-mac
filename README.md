@@ -21,10 +21,13 @@ If setup shows **Waiting for DNS**, the Mac is already paired. Keep the virtual 
 Open the **Screen Reader Lab** menu in the menu bar.
 
 - **Manage Websites in AccessLint** opens your Mac settings in the browser so you can review approved websites.
+- **Settings…** (⌘,) explains background testing and lets you choose how to check for updates. Choose **Show Storage in Finder** to locate the virtual disk and image cache in `~/Library/Application Support/AccessLint/VoiceOverVM/hosted`.
 - **Quit Screen Reader Lab** (⌘Q) closes setup and leaves a running virtual Mac and its service alone.
 - **Stop Virtual Mac…** pauses the service and shuts down the virtual Mac after you confirm. Save your work inside the virtual Mac first and wait for any test to finish. Your pairing and virtual disk stay in place.
 
 ## Update an existing connection
+
+App updates are checked manually by default. In a release build, turn on **Automatically check for updates** in **Settings…** to check periodically while the app is open. You still choose when to install an update.
 
 Choose **Screen Reader Lab → Check for Updates…** in the menu bar. When you launch the updated app, it checks the VoiceOver tools on your existing virtual Mac and updates them if needed. You keep your pairing and approved websites. You only need to download macOS once.
 
