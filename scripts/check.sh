@@ -73,7 +73,7 @@ if "$work/probe" "$runtime" verify 2>"$work/error"; then
   exit 1
 fi
 [[ "$(cat "$work/error")" = runtime_unavailable ]] || exit 1
-[[ "$(SCENARIO=approved "$work/probe" "$runtime" connect)" = $'pairing\nconnected' ]] || exit 1
+[[ "$(SCENARIO=approved "$work/probe" "$runtime" connect)" = $'pairing\nconnected https://app.accesslint.com/settings/voiceover_workers/chat' ]] || exit 1
 for scenario in denied expired wrong-origin cursor-only dns unconfirmed; do
   if SCENARIO=$scenario "$work/probe" "$runtime" connect >"$work/output" 2>"$work/error"; then
     echo "The app accepted an invalid connection ($scenario)." >&2
