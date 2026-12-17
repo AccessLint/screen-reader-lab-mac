@@ -2,7 +2,7 @@
 
 [Screen Reader Lab](https://github.com/AccessLint/screen-reader-lab) runs VoiceOver and Safari in a dedicated macOS virtual machine so you can check websites through AccessLint.
 
-You’ll need an Apple silicon Mac that can run macOS 27 in a virtual machine. The initial download is about 32 GB.
+You’ll need an Apple silicon Mac running macOS 26 or later that can run macOS 27 in a virtual machine. The initial download is about 32 GB.
 
 ## Set up your Mac
 

@@ -3,6 +3,7 @@ set -euo pipefail
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 
 root=$(cd "$(dirname "$0")/.." && pwd -P)
+source "$root/scripts/deployment-target.sh"
 out="$root/.build"
 archive=screen-reader-lab-hosted-runtime-darwin-arm64.zip
 name='Screen Reader Lab Setup.app'
@@ -107,14 +108,16 @@ mkdir -p "$contents/Frameworks"
 ditto "$staging/sparkle/Sparkle.framework" "$contents/Frameworks/Sparkle.framework"
 cp "$staging/sparkle/LICENSE" "$contents/Resources/Sparkle-LICENSE.txt"
 cp "$root/LICENSE" "$contents/Resources/LICENSE.txt"
-xcrun swiftc -parse-as-library -swift-version 6 -F "$contents/Frameworks" -framework Sparkle \
+xcrun swiftc -target "$host_target" -parse-as-library -swift-version 6 -F "$contents/Frameworks" -framework Sparkle \
   -Xlinker -rpath -Xlinker @executable_path/../Frameworks \
-  "$root/Sources/HostedSetup.swift" "$root/Sources/ApplicationMenu.swift" -o "$contents/MacOS/HostedSetup"
+  "$root"/Sources/*.swift -o "$contents/MacOS/HostedSetup"
 plist="$contents/Info.plist"
 xcrun actool "$root/Resources/AppIcon.icon" --app-icon AppIcon \
-  --platform macosx --target-device mac --minimum-deployment-target 26.0 \
+  --platform macosx --target-device mac --minimum-deployment-target "$minimum_macos" \
   --compile "$contents/Resources" --output-partial-info-plist "$plist" \
   --output-format human-readable-text --warnings --notices
+verify_deployment_target "$contents/MacOS/HostedSetup"
+plutil -insert LSMinimumSystemVersion -string "$minimum_macos" "$plist"
 plutil -insert CFBundleExecutable -string HostedSetup "$plist"
 plutil -insert CFBundleIdentifier -string "$identifier" "$plist"
 plutil -insert CFBundleName -string "${name%.app}" "$plist"
