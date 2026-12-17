@@ -12,6 +12,8 @@ You’ll need an Apple silicon Mac running macOS 26 or later that can run macOS 
 4. Sign in and enter the code. Choose a workspace, name your Mac, and approve the websites AccessLint can open.
 5. Once you see **Connected to AccessLint**, choose **Set Up ChatGPT or Claude** or **Done**. You can also [set up chat on another computer](https://app.accesslint.com/settings/voiceover_workers/chat). Use the same AccessLint account and workspace you chose for this Mac.
 
+Before the first download, Screen Reader Lab checks available storage on the volume where it will create the virtual Mac. If space looks low or the estimate is unavailable, free up space and choose **Check Again**. Choose **Download Anyway** if you want to proceed, for example when retrying a partial download. A fresh download is about 32 GB and expands to a virtual disk of about 39 GB. Actual storage use varies.
+
 Keep your Mac awake and the virtual Mac signed in after closing setup.
 
 If setup shows **Waiting for DNS**, the Mac is already paired. Keep the virtual Mac signed in, wait a few minutes, then choose **Check Again**.

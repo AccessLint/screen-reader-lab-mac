@@ -58,6 +58,7 @@ app="$staging/$name"
 contents="$app/Contents"
 runtime="$contents/Resources/Runtime"
 mkdir -p "$contents/MacOS" "$runtime"
+cp "$root/Resources/PrivacyInfo.xcprivacy" "$contents/Resources/PrivacyInfo.xcprivacy"
 (
   cd "$input"
   [[ "$(shasum -a 256 "$archive")" = "$(cat "$archive.sha256")" ]] || {
