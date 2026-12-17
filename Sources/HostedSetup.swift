@@ -19,16 +19,18 @@ private enum Permission: String, Decodable {
         }
     }
 
+    private static let passwordHint = "The virtual Mac’s default administrator password is “admin”."
+
     var instruction: String {
         switch self {
         case .automation:
             "In Privacy & Security → Automation, let AccessLint VoiceOver Observer control VoiceOver."
         case .accessibility:
-            "In Privacy & Security → Accessibility, turn on Device Control and Data Access for AccessLint VoiceOver Observer."
+            "In Privacy & Security → Accessibility, turn on Device Control and Data Access for AccessLint VoiceOver Observer.\n\n\(Self.passwordHint)"
         case .appleScript:
-            "In VoiceOver Utility → General, enable “Allow VoiceOver to be controlled with AppleScript.”"
+            "In VoiceOver Utility → General, enable “Allow VoiceOver to be controlled with AppleScript.”\n\n\(Self.passwordHint)"
         case .screenRecording:
-            "To watch tests, enable AccessLint VoiceOver Observer in Privacy & Security → Screen & System Audio Recording."
+            "To watch tests, enable AccessLint VoiceOver Observer in Privacy & Security → Screen & System Audio Recording.\n\n\(Self.passwordHint)"
         }
     }
 }
