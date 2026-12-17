@@ -52,6 +52,14 @@ case "$4" in
     fi
     event '"type":"progress","step":"provisioning"'
     event '"type":"progress","step":"connecting"'
+    if [[ $SCENARIO = dns ]]; then
+      event '"type":"failed","code":"connection_unconfirmed","reason":"dns"'
+      exit 1
+    fi
+    if [[ $SCENARIO = unconfirmed ]]; then
+      event '"type":"failed","code":"connection_unconfirmed"'
+      exit 1
+    fi
     event '"type":"completed","connected":true'
     ;;
 esac
@@ -66,12 +74,14 @@ if "$work/probe" "$runtime" verify 2>"$work/error"; then
 fi
 [[ "$(cat "$work/error")" = runtime_unavailable ]] || exit 1
 [[ "$(SCENARIO=approved "$work/probe" "$runtime" connect)" = $'pairing\nconnected' ]] || exit 1
-for scenario in denied expired wrong-origin cursor-only; do
+for scenario in denied expired wrong-origin cursor-only dns unconfirmed; do
   if SCENARIO=$scenario "$work/probe" "$runtime" connect >"$work/output" 2>"$work/error"; then
     echo "The app accepted an invalid connection ($scenario)." >&2
     exit 1
   fi
   case "$scenario" in
+    dns) [[ "$(cat "$work/error")" = tunnel_dns_unavailable ]] || exit 1 ;;
+    unconfirmed) [[ "$(cat "$work/error")" = connection_unconfirmed ]] || exit 1 ;;
     denied) [[ "$(cat "$work/output")" = pairing && "$(cat "$work/error")" = pairing_denied ]] || exit 1 ;;
     expired) [[ ! -s "$work/output" && "$(cat "$work/error")" = pairing_expired ]] || exit 1 ;;
     *) [[ ! -s "$work/output" && "$(cat "$work/error")" = runtime_unavailable ]] || exit 1 ;;
