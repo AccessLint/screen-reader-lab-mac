@@ -14,6 +14,8 @@ You’ll need an Apple silicon Mac that can run macOS 27 in a virtual machine. T
 
 Keep your Mac awake and the virtual Mac signed in after closing setup.
 
+**File → Close** (⌘W) or the red close button hides the window while setup continues. Click Screen Reader Lab in the Dock or choose **Window → Show Setup** to return to the current step. If you’re pairing, the same code stays available until it expires or is approved.
+
 If setup shows **Waiting for DNS**, the Mac is already paired. Keep the virtual Mac signed in, wait a few minutes, then choose **Check Again**.
 
 ## Manage your virtual Mac
