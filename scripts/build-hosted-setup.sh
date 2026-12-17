@@ -77,6 +77,10 @@ mkdir -p "$contents/MacOS" "$runtime"
   echo "Use a hosted runtime that supports automatic worker updates." >&2
   exit 1
 }
+[[ "$(plutil -extract supportsPairingRenewal raw -expect bool -o - "$runtime/release.json")" = true ]] || {
+  echo "Use a hosted runtime that supports pairing a disconnected Mac again." >&2
+  exit 1
+}
 [[ -x "$runtime/scripts/screen-reader-lab" && -f "$runtime/host/hosted.sh" ]] || {
   echo "Missing Screen Reader Lab CLI in the hosted runtime." >&2
   exit 1

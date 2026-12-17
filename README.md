@@ -28,9 +28,15 @@ Open the **Screen Reader Lab** menu in the menu bar.
 
 Choose **Screen Reader Lab → Check for Updates…** in the menu bar. When you launch the updated app, it checks the VoiceOver tools on your existing virtual Mac and updates them if needed. You keep your pairing and approved websites. You only need to download macOS once.
 
-If a test is running, leave the app open to update after cleanup or choose **Later** and reopen it when you’re ready. If the virtual Mac is stopped, choose **Start Virtual Mac**. A paused connection stays paused until you choose **Resume**.
+If a test is running, the app checks again after five seconds. After 12 retries, choose **Check Again** or **Later**. If the virtual Mac is stopped, choose **Start Virtual Mac**. A paused connection stays paused until you choose **Resume**.
 
 If the new tools need additional permissions, follow the prompts inside the virtual Mac. If the app says the previous version is running, choose **Try Again** to retry the update.
+
+## Pair a disconnected Mac again
+
+If you chose **Disconnect Mac** in AccessLint, open Screen Reader Lab. Choose **Pair Again** when the app reports the disconnection. If a test is still closing, wait for cleanup and choose **Check Again**.
+
+Enter the new code in AccessLint, choose a workspace and approve the websites you want to test. The app reuses the existing virtual Mac. Choose **Later** to leave it disconnected.
 
 ## License
 

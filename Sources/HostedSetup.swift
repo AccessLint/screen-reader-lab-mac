@@ -37,7 +37,7 @@ private enum Permission: String, Decodable {
 
 private enum Operation: Equatable {
     enum SyncAction {
-        case inspect, start, resume
+        case inspect, start, resume, renew
     }
 
     case sync(SyncAction, request: Permission? = nil)
@@ -63,6 +63,7 @@ private enum Operation: Equatable {
             var args = ["sync", build]
             if action == .start { args.append("--start") }
             if action == .resume { args.append("--resume") }
+            if action == .renew { args.append("--renew") }
             if let permission { args += ["--request", permission.rawValue] }
             return args
         case .setup: return ["setup"]
@@ -160,7 +161,7 @@ private enum SetupFailure: String, Error, Decodable {
         case .pairingExpired:
             "The verification code expired. Try again to get a new code."
         case .pairingRevoked:
-            "This Mac has a previous registration. Check its connection in AccessLint before pairing again."
+            "AccessLint no longer recognizes this Mac’s pairing. Pair again to get a new code and approve websites for your existing virtual Mac."
         case .pairingFailed:
             "Check your internet connection and try again. If AccessLint shows a tunnel error, choose Retry provisioning there first."
         case .serviceStartFailed:
@@ -204,6 +205,7 @@ private struct Runtime {
     private struct Release: Decodable {
         let interfaceVersion: Int
         let supportsWorkerSync: Bool?
+        let supportsPairingRenewal: Bool?
         let imageSize: ImageSize?
     }
 
@@ -213,7 +215,9 @@ private struct Runtime {
         }
         let manifest = try Data(contentsOf: root.appending(path: "release.json"))
         let release = try JSONDecoder().decode(Release.self, from: manifest)
-        guard release.interfaceVersion == 1, release.supportsWorkerSync == true else {
+        guard release.interfaceVersion == 1, release.supportsWorkerSync == true,
+            release.supportsPairingRenewal == true
+        else {
             throw SetupFailure.incompatibleVersion
         }
         self.root = root
@@ -283,16 +287,22 @@ private struct Runtime {
         async throws -> Outcome
     {
         var next = operation
+        var retriesRemaining = 12
         while true {
+            let busy: SetupFailure
             do {
                 let outcome = try await invoke(next, update: update)
                 guard case .sync(.busy) = outcome else { return outcome }
+                busy = .desktopUnavailable
             } catch let failure as SetupFailure {
                 guard next.isSync, [.lifecycleBusy, .desktopUnavailable].contains(failure) else {
                     throw failure
                 }
+                busy = failure
             }
+            guard next != .sync(.renew), retriesRemaining > 0 else { throw busy }
             guard await retryWhenBusy() else { return .sync(.busy) }
+            retriesRemaining -= 1
             next = next.recheck()
         }
     }
@@ -736,9 +746,8 @@ private struct Runtime {
                 case .provisioning: "Mac approved. Setting up the connection…"
                 case .connecting: "Checking the connection to AccessLint…"
                 }
-            if step == .provisioning || step == .connecting {
-                cancelButton.title = "Stop Waiting"
-            }
+            cancelButton.title =
+                step == .provisioning || step == .connecting ? "Stop Waiting" : "Cancel"
         }
 
         func showStopping() {
@@ -778,13 +787,9 @@ private enum HostedSetup {
         static func main() async {
             do {
                 let (runtime, operation) = try probe()
-                var retries = 0
                 let outcome = try await runtime.run(
                     operation,
-                    retryWhenBusy: {
-                        retries += 1
-                        return retries == 1
-                    },
+                    retryWhenBusy: { true },
                     update: { update, _ in
                         if case .pairing = update { print("pairing") }
                     }
@@ -818,6 +823,9 @@ private enum HostedSetup {
                 if arguments.first == "--start" {
                     arguments.removeFirst()
                     sync = .sync(.start)
+                } else if arguments.first == "--renew" {
+                    arguments.removeFirst()
+                    sync = .sync(.renew)
                 } else {
                     if arguments.first == "--resume" {
                         arguments.removeFirst()
@@ -938,6 +946,7 @@ private enum HostedSetup {
 
         private static func finishSetup(_ runtime: Runtime) async throws {
             var operation = Operation.sync(.inspect)
+            var pairingAgain = false
             while true {
                 let outcome: Runtime.Outcome
                 do {
@@ -948,7 +957,11 @@ private enum HostedSetup {
                 } catch let failure as SetupFailure where operation == .connect || operation.isSync
                 {
                     guard await retryConnection(failure) else { return }
-                    if operation.isSync || failure == .workerUnavailable {
+                    if failure == .pairingRevoked {
+                        operation = .sync(.renew)
+                    } else if failure == .desktopUnavailable || failure == .lifecycleBusy {
+                        continue
+                    } else if operation.isSync || failure == .workerUnavailable {
                         operation = .sync(.inspect)
                     }
                     continue
@@ -982,6 +995,7 @@ private enum HostedSetup {
                     else { return }
                     operation = .sync(.resume)
                 case .sync(.unpaired):
+                    pairingAgain = operation == .sync(.renew)
                     operation = .setup
                 case .sync(.busy):
                     return
@@ -996,12 +1010,14 @@ private enum HostedSetup {
                     default: return
                     }
                 case .verified:
-                    guard
-                        await ask(
-                            "Connect this Mac to AccessLint?",
-                            "VoiceOver is ready. Connect to let AccessLint run tests and show live previews on websites you approve.",
-                            "Connect to AccessLint", "Not Now") == .alertFirstButtonReturn
-                    else { return }
+                    if !pairingAgain {
+                        guard
+                            await ask(
+                                "Connect this Mac to AccessLint?",
+                                "VoiceOver is ready. Connect to let AccessLint run tests and show live previews on websites you approve.",
+                                "Connect to AccessLint", "Not Now") == .alertFirstButtonReturn
+                        else { return }
+                    }
                     operation = .connect
                 case .connected, .sync(.connected):
                     let destination: URL
@@ -1029,13 +1045,13 @@ private enum HostedSetup {
             case .cancelled:
                 return false
             case .pairingRevoked:
-                if await ask(
-                    "Check this Mac in AccessLint", failure.guidance, "Open AccessLint", "Close")
+                return await ask(
+                    "Mac disconnected from AccessLint", failure.guidance, "Pair Again", "Later")
                     == .alertFirstButtonReturn
-                {
-                    NSWorkspace.shared.open(Pairing.approvalURL)
-                }
-                return false
+            case .desktopUnavailable, .lifecycleBusy:
+                return await ask(
+                    "The virtual Mac is still busy", failure.guidance, "Check Again", "Later")
+                    == .alertFirstButtonReturn
             case .pairingDenied, .pairingExpired:
                 return await ask("Mac approval required", failure.guidance, "Try Again", "Cancel")
                     == .alertFirstButtonReturn
