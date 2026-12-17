@@ -16,6 +16,19 @@ Keep your Mac awake and the virtual Mac signed in after closing setup.
 
 If setup shows **Waiting for DNS**, the Mac is already paired. Keep the virtual Mac signed in, wait a few minutes, then choose **Check Again**.
 
+## Grant access inside the virtual Mac
+
+Make these changes in the virtual Mac’s desktop. Your everyday Mac’s privacy settings stay unchanged.
+
+| Permission | What AccessLint VoiceOver Observer uses it for |
+| --- | --- |
+| Automation | Send commands to VoiceOver and read announcements. |
+| Accessibility | Check which Safari window has focus and interact with the test page. |
+| VoiceOver AppleScript control | Move the VoiceOver cursor and activate page items. |
+| Screen Recording | Show Safari and the VoiceOver cursor during live previews. Setup checks this even if you never choose **Watch live**. |
+
+If you denied a request, open **System Settings → Privacy & Security** in the virtual Mac and enable the requested access for **AccessLint VoiceOver Observer**. For AppleScript, use **VoiceOver Utility → General** instead. Return to Screen Reader Lab and choose **Check Again**.
+
 ## Manage your virtual Mac
 
 Open the **Screen Reader Lab** menu in the menu bar.

@@ -19,18 +19,19 @@ private enum Permission: String, Decodable {
         }
     }
 
-    private static let passwordHint = "The virtual Mac’s default administrator password is “admin”."
+    private static let passwordHint =
+        "If the virtual Mac asks for an administrator password, the default is “admin”."
 
     var instruction: String {
         switch self {
         case .automation:
-            "In Privacy & Security → Automation, let AccessLint VoiceOver Observer control VoiceOver."
+            "AccessLint VoiceOver Observer needs Automation to send commands to VoiceOver and read its announcements during tests.\n\nOn the virtual Mac, open System Settings → Privacy & Security → Automation. Under AccessLint VoiceOver Observer, turn on VoiceOver."
         case .accessibility:
-            "In Privacy & Security → Accessibility, turn on Device Control and Data Access for AccessLint VoiceOver Observer.\n\n\(Self.passwordHint)"
+            "AccessLint VoiceOver Observer uses Accessibility to check which Safari window has focus and interact with the test page.\n\nOn the virtual Mac, open System Settings → Privacy & Security → Accessibility. Turn on Device Control and Data Access for AccessLint VoiceOver Observer.\n\n\(Self.passwordHint)"
         case .appleScript:
-            "In VoiceOver Utility → General, enable “Allow VoiceOver to be controlled with AppleScript.”\n\n\(Self.passwordHint)"
+            "AccessLint VoiceOver Observer uses AppleScript to move the VoiceOver cursor and activate items on the page.\n\nOn the virtual Mac, open VoiceOver Utility → General. Turn on “Allow VoiceOver to be controlled with AppleScript.”\n\n\(Self.passwordHint)"
         case .screenRecording:
-            "To watch tests, enable AccessLint VoiceOver Observer in Privacy & Security → Screen & System Audio Recording.\n\n\(Self.passwordHint)"
+            "AccessLint VoiceOver Observer needs Screen Recording to show Safari and the VoiceOver cursor in live previews. Setup requires this access even if you don’t plan to watch tests.\n\nOn the virtual Mac, open System Settings → Privacy & Security → Screen & System Audio Recording. Turn on AccessLint VoiceOver Observer.\n\n\(Self.passwordHint)"
         }
     }
 }
@@ -155,7 +156,7 @@ private enum SetupFailure: String, Error, Decodable {
         case .safariUnavailable:
             "Quit Safari on the virtual Mac, then try again."
         case .permissionCheckFailed:
-            "On the virtual Mac, turn on VoiceOver and check its permissions."
+            "On the virtual Mac, turn on VoiceOver. Check AccessLint VoiceOver Observer in System Settings → Privacy & Security and AppleScript control in VoiceOver Utility → General. Then try again."
         case .pairingDenied:
             "AccessLint denied the request. Try again to get a new verification code."
         case .pairingExpired:
