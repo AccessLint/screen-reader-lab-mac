@@ -15,6 +15,16 @@ Once you see **Connected to AccessLint**, you can close setup. Keep your Mac awa
 
 If setup shows **Waiting for DNS**, the Mac is already paired. Keep the virtual Mac signed in, wait a few minutes, then choose **Check Again**.
 
+## Update an existing connection
+
+If you paired a Mac with version 0.1.2 or earlier, finish any active tests and wait for cleanup. Before running setup with the new version, pause the previous worker in Terminal. For an app installed in Applications, run
+
+```sh
+"/Applications/Screen Reader Lab.app/Contents/Resources/Runtime/scripts/screen-reader-lab" hosted pause
+```
+
+Open the updated app and choose **Download** to reuse the existing virtual Mac and install the updated worker. Choose **Connect to AccessLint** to resume with your saved pairing.
+
 ## License
 
 [MIT](LICENSE). Bundled dependencies retain their own licenses.
