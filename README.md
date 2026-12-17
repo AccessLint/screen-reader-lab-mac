@@ -16,6 +16,8 @@ Before the first download, Screen Reader Lab checks available storage on the vol
 
 Keep your Mac awake and the virtual Mac signed in after closing setup.
 
+**File → Close** (⌘W) or the red close button hides the window while setup continues. Click Screen Reader Lab in the Dock or choose **Window → Show Setup** to return to the current step. If you’re pairing, the same code stays available until it expires or is approved.
+
 If setup shows **Waiting for DNS**, the Mac is already paired. Keep the virtual Mac signed in, wait a few minutes, then choose **Check Again**.
 
 ## Grant access inside the virtual Mac

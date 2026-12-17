@@ -6,6 +6,7 @@ final class ApplicationMenu: NSObject, NSApplicationDelegate, NSMenuItemValidati
     var checkForUpdates: (() -> Void)?
     var stopVirtualMac: (() -> Void)?
     var cancelSetup: (() -> Void)?
+    var reopenSetup: (() -> Bool)?
     private(set) var quitRequested = false
 
     init(websites: URL) {
@@ -54,6 +55,17 @@ final class ApplicationMenu: NSObject, NSApplicationDelegate, NSMenuItemValidati
         menu.addItem(
             withTitle: "Quit \(name)", action: #selector(NSApplication.terminate(_:)),
             keyEquivalent: "q")
+        let file = NSMenu(title: "File")
+        bar.addItem(withTitle: file.title, action: nil, keyEquivalent: "").submenu = file
+        file.addItem(
+            withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        let window = NSMenu(title: "Window")
+        bar.addItem(withTitle: window.title, action: nil, keyEquivalent: "").submenu = window
+        window.addItem(
+            withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)),
+            keyEquivalent: "m")
+        window.addItem(withTitle: "Show Setup", action: #selector(showSetup(_:)), keyEquivalent: "")
+            .target = self
         application.mainMenu = bar
     }
 
@@ -77,7 +89,18 @@ final class ApplicationMenu: NSObject, NSApplicationDelegate, NSMenuItemValidati
         alert.runModal()
     }
 
+    @objc private func showSetup(_ sender: Any?) {
+        _ = reopenSetup?()
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool)
+        -> Bool
+    {
+        reopenSetup?() != true
+    }
+
     @objc private func stop(_ sender: Any?) {
+        _ = reopenSetup?()
         stopVirtualMac?()
     }
 

@@ -432,6 +432,66 @@ private struct Runtime {
 
 #if !PROBE
     @MainActor
+    private class SetupWindow: NSWindow {
+        private static weak var current: SetupWindow?
+        private(set) static var hiddenByUser = false
+
+        init(size: NSSize = .zero) {
+            super.init(
+                contentRect: NSRect(origin: .zero, size: size),
+                styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                backing: .buffered, defer: false)
+            isReleasedWhenClosed = false
+            contentMinSize = size
+        }
+
+        func install(_ stack: NSStackView, instructions: NSTextField, width: CGFloat) {
+            guard let contentView else { return }
+            let padding = stack.edgeInsets.left + stack.edgeInsets.right
+            instructions.preferredMaxLayoutWidth = width
+            stack.translatesAutoresizingMaskIntoConstraints = false
+            contentView.addSubview(stack)
+            NSLayoutConstraint.activate([
+                stack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+                stack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+                stack.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+                instructions.widthAnchor.constraint(greaterThanOrEqualToConstant: width),
+                instructions.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -padding),
+            ])
+            contentMinSize = NSSize(width: width + padding, height: stack.fittingSize.height)
+            setContentSize(contentMinSize)
+            center()
+        }
+
+        override func makeKeyAndOrderFront(_ sender: Any?) {
+            Self.current = self
+            if !Self.hiddenByUser { super.makeKeyAndOrderFront(sender) }
+        }
+
+        func withdraw() {
+            if Self.current === self {
+                if isMiniaturized { Self.hiddenByUser = true }
+                Self.current = nil
+            }
+            orderOut(nil)
+        }
+
+        override func close() {
+            if Self.current === self { Self.hiddenByUser = true }
+            super.close()
+        }
+
+        static func reopen() -> Bool {
+            guard let current else { return false }
+            hiddenByUser = false
+            if NSApp.isHidden { NSApp.unhide(nil) }
+            if current.isMiniaturized { current.deminiaturize(nil) }
+            current.makeKeyAndOrderFront(nil)
+            return true
+        }
+    }
+
+    @MainActor
     private final class AppUpdates: NSObject, SPUUpdaterDelegate {
         private lazy var controller = SPUStandardUpdaterController(
             startingUpdater: true, updaterDelegate: self, userDriverDelegate: nil)
@@ -455,7 +515,7 @@ private struct Runtime {
     }
 
     @MainActor
-    private final class SetupPrompt: NSPanel {
+    private final class SetupPrompt: SetupWindow {
         enum Response {
             case choice(NSApplication.ModalResponse)
             case checkForUpdates, stopVirtualMac
@@ -468,11 +528,8 @@ private struct Runtime {
         private var response: CheckedContinuation<Response, Never>?
 
         init(title: String, detail: String, buttons: [String]) {
-            super.init(
-                contentRect: .zero, styleMask: [.titled, .miniaturizable], backing: .buffered,
-                defer: false)
+            super.init()
             self.title = title
-            hidesOnDeactivate = false
             let actions = NSStackView(views: [NSView()])
             for (index, label) in buttons.enumerated().reversed() {
                 let button = ActionButton(title: label, target: self, action: #selector(choose))
@@ -485,25 +542,21 @@ private struct Runtime {
             }
             let instructions = NSTextField(wrappingLabelWithString: detail)
             let width = max(406, actions.fittingSize.width)
-            instructions.preferredMaxLayoutWidth = width
-            instructions.widthAnchor.constraint(equalToConstant: width).isActive = true
             let stack = NSStackView(views: [instructions, actions])
             actions.widthAnchor.constraint(equalTo: instructions.widthAnchor).isActive = true
             stack.orientation = .vertical
             stack.alignment = .leading
             stack.spacing = 20
             stack.edgeInsets = NSEdgeInsets(top: 20, left: 20, bottom: 20, right: 20)
-            contentView = stack
+            install(stack, instructions: instructions, width: width)
             recalculateKeyViewLoop()
-            setContentSize(NSSize(width: width + 40, height: stack.fittingSize.height))
-            center()
         }
 
         func present() async -> Response {
-            defer { orderOut(nil) }
+            defer { withdraw() }
             return await withCheckedContinuation { continuation in
                 response = continuation
-                NSApp.activate()
+                if !Self.hiddenByUser { NSApp.activate() }
                 makeKeyAndOrderFront(nil)
             }
         }
@@ -523,7 +576,7 @@ private struct Runtime {
     }
 
     @MainActor
-    private final class PairingPanel: NSPanel {
+    private final class PairingPanel: SetupWindow {
         private let pairing: Pairing
         private let code = NSTextField(labelWithString: "")
         private let expiry = NSTextField(labelWithString: "")
@@ -534,18 +587,13 @@ private struct Runtime {
 
         init(_ pairing: Pairing, cancel: NSButton) {
             self.pairing = pairing
-            super.init(
-                contentRect: .zero, styleMask: [.titled, .miniaturizable], backing: .buffered,
-                defer: false)
+            super.init()
             title = "Connect to AccessLint"
-            hidesOnDeactivate = false
             let instructions = NSTextField(
                 wrappingLabelWithString:
                     "Enter this code in AccessLint. Choose a workspace, name this Mac, and approve the websites you want to test."
             )
             let width: CGFloat = 390
-            instructions.preferredMaxLayoutWidth = width
-            instructions.widthAnchor.constraint(equalToConstant: width).isActive = true
             code.stringValue = pairing.userCode
             code.font = .monospacedSystemFont(ofSize: 26, weight: .medium)
             code.setAccessibilityLabel("Verification code")
@@ -570,9 +618,7 @@ private struct Runtime {
             stack.alignment = .leading
             stack.spacing = 12
             stack.edgeInsets = NSEdgeInsets(top: 20, left: 20, bottom: 20, right: 20)
-            contentView = stack
-            setContentSize(NSSize(width: width + 40, height: stack.fittingSize.height))
-            center()
+            install(stack, instructions: instructions, width: width)
             expiration = Task { [weak self] in
                 try? await Task.sleep(for: .seconds(max(0, pairing.expiresAt.timeIntervalSinceNow)))
                 guard !Task.isCancelled else { return }
@@ -622,12 +668,12 @@ private struct Runtime {
         func dismiss() {
             expiration?.cancel()
             clearClipboard()
-            orderOut(nil)
+            withdraw()
         }
     }
 
     @MainActor
-    private final class SetupPanel: NSPanel {
+    private final class SetupPanel: SetupWindow {
         private let indicator = NSProgressIndicator()
         private let amount = NSTextField(labelWithString: "")
         private let percentage = NSTextField(labelWithString: "")
@@ -640,34 +686,40 @@ private struct Runtime {
 
         init(imageSize: Runtime.ImageSize?) {
             self.imageSize = imageSize
-            super.init(
-                contentRect: NSRect(x: 0, y: 0, width: 446, height: 86),
-                styleMask: [.titled, .miniaturizable], backing: .buffered, defer: false)
+            let size = NSSize(width: 446, height: 86)
+            super.init(size: size)
+            let controls = NSView(frame: NSRect(origin: .zero, size: size))
+            controls.autoresizingMask = [.width, .minYMargin, .maxYMargin]
+            contentView?.addSubview(controls)
+            indicator.autoresizingMask = .width
+            amount.autoresizingMask = .width
+            percentage.autoresizingMask = .minXMargin
+            cancelButton.autoresizingMask = .minXMargin
             title = "Checking the virtual Mac…"
             indicator.frame = NSRect(x: 20, y: 33, width: 296, height: 20)
             indicator.isIndeterminate = true
             indicator.maxValue = 100
             indicator.setAccessibilityLabel("Setup progress")
-            contentView?.addSubview(indicator)
+            controls.addSubview(indicator)
             indicator.startAnimation(nil)
             amount.frame = NSRect(x: 20, y: 16, width: 225, height: 18)
             amount.textColor = .secondaryLabelColor
             percentage.frame = NSRect(x: 250, y: 16, width: 66, height: 18)
             percentage.alignment = .right
             percentage.font = .monospacedDigitSystemFont(ofSize: 13, weight: .medium)
-            contentView?.addSubview(amount)
-            contentView?.addSubview(percentage)
+            controls.addSubview(amount)
+            controls.addSubview(percentage)
             cancelButton.frame = NSRect(x: 334, y: 26, width: 98, height: 34)
             cancelButton.target = self
             cancelButton.action = #selector(cancelSetup)
             cancelButton.keyEquivalent = "\u{1b}"
-            contentView?.addSubview(cancelButton)
+            controls.addSubview(cancelButton)
             center()
         }
 
         func dismiss() {
             approval?.dismiss()
-            orderOut(nil)
+            withdraw()
         }
 
         func waitForIdle(menu: ApplicationMenu, updates: AppUpdates?) async -> Bool {
@@ -689,7 +741,7 @@ private struct Runtime {
             retry = nil
             amount.stringValue = ""
             if delay.isCancelled && !cancelRequested {
-                orderOut(nil)
+                withdraw()
                 menu.cancelSetup = nil
                 await updates?.check()
                 menu.cancelSetup = quit
@@ -709,7 +761,7 @@ private struct Runtime {
             }
             switch update {
             case .pairing(let pairing):
-                orderOut(nil)
+                withdraw()
                 approval = PairingPanel(pairing, cancel: cancelButton)
                 approval?.makeKeyAndOrderFront(nil)
             case .progress(let step, let diskPercent):
@@ -785,7 +837,11 @@ private struct Runtime {
             guard cancelButton.isEnabled else { return }
             cancelRequested = true
             retry?.cancel()
-            approval?.dismiss()
+            if let approval {
+                approval.dismiss()
+                self.approval = nil
+                makeKeyAndOrderFront(nil)
+            }
             cancelButton.isEnabled = false
             title = "Canceling setup…"
             interruptLauncher()
@@ -880,6 +936,7 @@ private enum HostedSetup {
             guard CommandLine.arguments.count == 1 else { exit(2) }
             let application = NSApplication.shared
             application.setActivationPolicy(.regular)
+            menu.reopenSetup = SetupWindow.reopen
             menu.install(in: application)
             Task {
                 await prepare()
