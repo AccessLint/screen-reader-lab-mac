@@ -108,6 +108,14 @@ case "$4" in
       premature) event '"type":"sync","state":"connected"' ;;
       invalid-state) event '"type":"sync","state":"paired"' ;;
       incorrect-completion) event '"type":"completed","cursorVerified":true' ;;
+      failed-exit)
+        event '"type":"sync","state":"unpaired"'
+        exit 1
+        ;;
+      signaled)
+        event '"type":"failed","code":"pairing_revoked"'
+        kill -TERM "$$"
+        ;;
       *)
         event "\"type\":\"failed\",\"code\":\"$SCENARIO\""
         exit 1
@@ -183,23 +191,29 @@ if SCENARIO=renew-busy probe sync --renew 2>"$work/error"; then exit 1; fi
 [[ "$(cat "$work/error")" = desktop_unavailable ]] || exit 1
 if SCENARIO=busy-revoked probe sync 2>"$work/error"; then exit 1; fi
 [[ "$(cat "$work/error")" = pairing_revoked ]] || exit 1
-if SCENARIO=busy probe sync 2>"$work/error"; then exit 1; fi
-[[ "$(cat "$work/error")" = desktop_unavailable ]] || exit 1
-[[ "$(grep -c attempt "$runtime/scripts/screen-reader-lab.busy")" = 13 ]] || exit 1
+for run in {1..5}; do
+  : > "$runtime/scripts/screen-reader-lab.busy"
+  if SCENARIO=busy probe sync 2>"$work/error"; then exit 1; fi
+  if [[ "$(cat "$work/error")" != desktop_unavailable ||
+    "$(grep -c attempt "$runtime/scripts/screen-reader-lab.busy")" != 13 ]]; then
+    echo "The busy runtime did not complete 13 attempts on run $run." >&2
+    exit 1
+  fi
+done
 [[ "$(SCENARIO=permission probe sync)" = accessibility ]] || exit 1
 [[ "$(SCENARIO=request probe sync --request automation)" = connected ]] || exit 1
 [[ "$(SCENARIO=resume-request probe sync --resume --request accessibility)" = connected ]] || exit 1
 for scenario in retry-busy retry-locked retry-desktop; do
   [[ "$(SCENARIO=$scenario probe sync --resume --request automation)" = connected ]] || exit 1
 done
-for scenario in pairing creating premature invalid-state incorrect-completion worker_unknown \
+for scenario in pairing creating premature invalid-state incorrect-completion failed-exit signaled worker_unknown \
   update_failed update_rolled_back recovery_required connection_unconfirmed pairing_revoked; do
   if SCENARIO=$scenario probe sync >"$work/output" 2>"$work/error"; then
     echo "The app accepted an invalid sync result ($scenario)." >&2
     exit 1
   fi
   case "$scenario" in
-    pairing|creating|premature|invalid-state|incorrect-completion) expected=runtime_unavailable ;;
+    pairing|creating|premature|invalid-state|incorrect-completion|failed-exit|signaled) expected=runtime_unavailable ;;
     *) expected=$scenario ;;
   esac
   [[ ! -s "$work/output" && "$(cat "$work/error")" = "$expected" ]] || exit 1
