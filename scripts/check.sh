@@ -4,10 +4,13 @@ export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 
 root=$(cd "$(dirname "$0")/.." && pwd -P)
 source_file="$root/Sources/HostedSetup.swift"
+menu_file="$root/Sources/ApplicationMenu.swift"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 "$root/scripts/prepare-sparkle.sh" "$work/sparkle"
-xcrun swiftc -parse-as-library -swift-version 6 -warnings-as-errors -F "$work/sparkle" -typecheck "$source_file"
+xcrun swiftc -parse-as-library -swift-version 6 -warnings-as-errors -F "$work/sparkle" -typecheck "$source_file" "$menu_file"
+xcrun swiftc -parse-as-library -swift-version 6 -warnings-as-errors "$menu_file" "$root/Tests/ApplicationMenuTests.swift" -o "$work/menu-tests"
+"$work/menu-tests"
 xcrun swiftc -parse-as-library -swift-version 6 -warnings-as-errors -D PROBE "$source_file" -o "$work/probe"
 
 runtime="$work/Test Runtime"
@@ -24,6 +27,12 @@ cat > "$runtime/scripts/screen-reader-lab" <<'LAUNCHER'
 set -eu
 [[ $1 = hosted ]] || exit 2
 shift
+if [[ $1 = stop ]]; then
+  [[ $# = 1 && ! -t 0 ]] || exit 2
+  echo 'private runtime output' >&2
+  [[ $SCENARIO = idle ]] || exit 1
+  exit 0
+fi
 [[ $1 = --jsonl && $2 = 1 && ${!#} = --preview && ! -t 0 ]] || exit 2
 event() {
   printf '{"version":1,"operationId":"%s","targetId":"accesslint-voiceover-hosted",%s}\n' "$id" "$1"
@@ -149,6 +158,11 @@ chmod +x "$runtime/scripts/screen-reader-lab"
 probe() {
   "$work/probe" "$runtime" 17 "$@"
 }
+
+SCENARIO=idle probe stop >"$work/output" 2>"$work/error"
+[[ ! -s "$work/output" && ! -s "$work/error" ]] || exit 1
+if SCENARIO=busy probe stop >"$work/output" 2>"$work/error"; then exit 1; fi
+[[ ! -s "$work/output" && ! -s "$work/error" ]] || exit 1
 
 for build in 0 01 -1 1234567890123456; do
   if "$work/probe" "$runtime" "$build" sync 2>"$work/error"; then exit 1; fi

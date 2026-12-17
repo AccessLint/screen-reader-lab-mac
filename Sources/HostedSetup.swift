@@ -244,6 +244,22 @@ private struct Runtime {
         case verified, connected
     }
 
+    func stopVirtualMac() -> Bool {
+        let process = Process()
+        process.executableURL = root.appending(path: "scripts/screen-reader-lab")
+        process.arguments = ["hosted", "stop"]
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        do {
+            try process.run()
+        } catch {
+            return false
+        }
+        process.waitUntilExit()
+        return process.terminationReason == .exit && process.terminationStatus == 0
+    }
+
     private struct Event: Decodable {
         let version: Int
         let operationId: String
@@ -428,11 +444,16 @@ private struct Runtime {
 
     @MainActor
     private final class SetupPrompt: NSPanel {
+        enum Response {
+            case choice(NSApplication.ModalResponse)
+            case checkForUpdates, stopVirtualMac
+        }
+
         private final class ActionButton: NSButton {
             override var acceptsFirstResponder: Bool { isEnabled }
         }
 
-        private var response: CheckedContinuation<NSApplication.ModalResponse, Never>?
+        private var response: CheckedContinuation<Response, Never>?
 
         init(title: String, detail: String, buttons: [String]) {
             super.init(
@@ -466,7 +487,7 @@ private struct Runtime {
             center()
         }
 
-        func present() async -> NSApplication.ModalResponse {
+        func present() async -> Response {
             defer { orderOut(nil) }
             return await withCheckedContinuation { continuation in
                 response = continuation
@@ -476,14 +497,14 @@ private struct Runtime {
         }
 
         @objc private func choose(_ sender: NSButton) {
-            finish(NSApplication.ModalResponse(rawValue: sender.tag))
+            finish(.choice(NSApplication.ModalResponse(rawValue: sender.tag)))
         }
 
         override func cancelOperation(_ sender: Any?) {
-            finish(.cancel)
+            finish(.choice(.cancel))
         }
 
-        private func finish(_ result: NSApplication.ModalResponse) {
+        func finish(_ result: Response) {
             response?.resume(returning: result)
             response = nil
         }
@@ -637,7 +658,7 @@ private struct Runtime {
             orderOut(nil)
         }
 
-        func waitForIdle() async -> Bool {
+        func waitForIdle(menu: ApplicationMenu, updates: AppUpdates?) async -> Bool {
             guard !cancelRequested else { return false }
             launcher = nil
             title = "Waiting for the virtual Mac…"
@@ -648,9 +669,20 @@ private struct Runtime {
                 try? await Task.sleep(for: .seconds(5))
             }
             retry = delay
+            if updates != nil {
+                menu.checkForUpdates = { delay.cancel() }
+            }
             await delay.value
+            menu.checkForUpdates = nil
             retry = nil
             amount.stringValue = ""
+            if delay.isCancelled && !cancelRequested {
+                orderOut(nil)
+                menu.cancelSetup = nil
+                await updates?.check()
+                menu.cancelSetup = quit
+                makeKeyAndOrderFront(nil)
+            }
             return !cancelRequested
         }
 
@@ -659,7 +691,10 @@ private struct Runtime {
                 launcher = process
                 if cancelRequested { interruptLauncher() }
             }
-            guard !cancelRequested else { return }
+            guard !cancelRequested else {
+                if case .progress(.connecting, _) = update { interruptLauncher() }
+                return
+            }
             switch update {
             case .pairing(let pairing):
                 orderOut(nil)
@@ -713,6 +748,18 @@ private struct Runtime {
                 }
             cancelButton.title =
                 step == .provisioning || step == .connecting ? "Stop Waiting" : "Cancel"
+        }
+
+        func showStopping() {
+            title = "Stopping the virtual Mac…"
+            cancelButton.isEnabled = false
+            cancelButton.isHidden = true
+            makeKeyAndOrderFront(nil)
+        }
+
+        func quit() {
+            cancelSetup()
+            cancelRequested = true
         }
 
         @objc private func cancelSetup() {
@@ -769,6 +816,8 @@ private enum HostedSetup {
             let runtime = try Runtime(root: URL(filePath: path), build: build)
             let operation: Operation
             switch arguments.popFirst() {
+            case "stop" where arguments.isEmpty:
+                exit(runtime.stopVirtualMac() ? 0 : 1)
             case "sync":
                 var sync = Operation.sync(.inspect)
                 if arguments.first == "--start" {
@@ -804,13 +853,21 @@ private enum HostedSetup {
             return (runtime, operation)
         }
     #else
+        private static let menu = ApplicationMenu(websites: Pairing.approvalURL)
+        private static var runningMac: Runtime?
+
         static func main() {
             guard CommandLine.arguments.count == 1 else { exit(2) }
             let application = NSApplication.shared
             application.setActivationPolicy(.regular)
+            menu.install(in: application)
             Task {
                 await prepare()
-                application.terminate(nil)
+                if menu.quitRequested {
+                    application.reply(toApplicationShouldTerminate: true)
+                } else {
+                    application.terminate(nil)
+                }
             }
             application.run()
         }
@@ -821,17 +878,50 @@ private enum HostedSetup {
         )
             async -> NSApplication.ModalResponse
         {
-            let actions = updates == nil ? buttons : buttons + ["Check for Updates…"]
-            while true {
-                let choice = await SetupPrompt(title: title, detail: detail, buttons: actions)
-                    .present()
-                guard let updates,
-                    choice.rawValue
-                        == NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
-                        + buttons.count
-                else { return choice }
-                await updates.check()
+            while !menu.quitRequested {
+                let prompt = SetupPrompt(title: title, detail: detail, buttons: buttons)
+                if updates != nil {
+                    menu.checkForUpdates = { prompt.finish(.checkForUpdates) }
+                }
+                if runningMac != nil {
+                    menu.stopVirtualMac = { prompt.finish(.stopVirtualMac) }
+                }
+                let response = await prompt.present()
+                menu.checkForUpdates = nil
+                menu.stopVirtualMac = nil
+                switch response {
+                case .choice(let choice): return choice
+                case .checkForUpdates: await updates?.check()
+                case .stopVirtualMac:
+                    if let runningMac, await confirmStop(runningMac) { return .cancel }
+                }
             }
+            return .cancel
+        }
+
+        private static func confirmStop(_ runtime: Runtime) async -> Bool {
+            let prompt = SetupPrompt(
+                title: "Stop the virtual Mac?",
+                detail:
+                    "Save any work in the virtual Mac first. Screen Reader Lab will pause the service and shut down the virtual Mac. Your disk and pairing will be kept.",
+                buttons: ["Cancel", "Stop Virtual Mac"])
+            guard case .choice(.alertSecondButtonReturn) = await prompt.present() else {
+                return false
+            }
+            let panel = SetupPanel(imageSize: nil)
+            panel.showStopping()
+            menu.cancelSetup = panel.quit
+            let stopped = await Task.detached { runtime.stopVirtualMac() }.value
+            menu.cancelSetup = nil
+            panel.dismiss()
+            runningMac = nil
+            if !stopped && !menu.quitRequested {
+                await ask(
+                    "Couldn’t confirm shutdown",
+                    "Check the virtual Mac and wait for any test and cleanup to finish. Reopen Screen Reader Lab to try again.",
+                    "Close")
+            }
+            return true
         }
 
         private static let updates =
@@ -934,7 +1024,7 @@ private enum HostedSetup {
                     switch await ask(
                         "Connected to AccessLint",
                         "Set up ChatGPT or Claude to run VoiceOver tests from this Mac or another computer.\n\nKeep this Mac awake and the virtual Mac signed in. The service keeps running when you close setup.",
-                        "Done", "Set Up ChatGPT or Claude", "Manage Websites")
+                        "Done", "Set Up ChatGPT or Claude", "Manage Websites in AccessLint")
                     {
                     case .alertSecondButtonReturn: destination = Pairing.chatSetupURL
                     case .alertThirdButtonReturn: destination = Pairing.approvalURL
@@ -991,11 +1081,22 @@ private enum HostedSetup {
         private static func run(_ runtime: Runtime, _ operation: Operation) async throws
             -> Runtime.Outcome
         {
+            guard !menu.quitRequested else { throw SetupFailure.cancelled }
             let panel = SetupPanel(imageSize: runtime.imageSize)
             panel.makeKeyAndOrderFront(nil)
-            defer { panel.dismiss() }
+            runningMac = nil
+            menu.cancelSetup = panel.quit
+            defer {
+                menu.cancelSetup = nil
+                panel.dismiss()
+            }
             let outcome = try await runtime.run(
-                operation, retryWhenBusy: panel.waitForIdle, update: panel.update)
+                operation,
+                retryWhenBusy: { await panel.waitForIdle(menu: menu, updates: updates) },
+                update: { update, process in
+                    if case .progress(.checking, _) = update { runningMac = runtime }
+                    panel.update(update, process: process)
+                })
             if panel.cancelRequested { throw SetupFailure.cancelled }
             return outcome
         }

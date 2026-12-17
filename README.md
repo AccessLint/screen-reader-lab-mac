@@ -16,9 +16,17 @@ Keep your Mac awake and the virtual Mac signed in after closing setup.
 
 If setup shows **Waiting for DNS**, the Mac is already paired. Keep the virtual Mac signed in, wait a few minutes, then choose **Check Again**.
 
+## Manage your virtual Mac
+
+Open the **Screen Reader Lab** menu in the menu bar.
+
+- **Manage Websites in AccessLint** opens your Mac settings in the browser so you can review approved websites.
+- **Quit Screen Reader Lab** (⌘Q) closes setup and leaves a running virtual Mac and its service alone.
+- **Stop Virtual Mac…** pauses the service and shuts down the virtual Mac after you confirm. Save your work inside the virtual Mac first and wait for any test to finish. Your pairing and virtual disk stay in place.
+
 ## Update an existing connection
 
-Open Screen Reader Lab and choose **Check for Updates…**. When you launch the updated app, it checks the VoiceOver tools on your existing virtual Mac and updates them if needed. You keep your pairing and approved websites. You only need to download macOS once.
+Choose **Screen Reader Lab → Check for Updates…** in the menu bar. When you launch the updated app, it checks the VoiceOver tools on your existing virtual Mac and updates them if needed. You keep your pairing and approved websites. You only need to download macOS once.
 
 If a test is running, the app checks again after five seconds. After 12 retries, choose **Check Again** or **Later**. If the virtual Mac is stopped, choose **Start Virtual Mac**. A paused connection stays paused until you choose **Resume**.
 
