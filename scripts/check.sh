@@ -46,13 +46,14 @@ case "$4" in
     shift 5
     event '"type":"progress","step":"checking"'
     case "$SCENARIO" in
-      retry-busy|retry-locked|retry-desktop)
+      retry-busy|retry-locked|retry-desktop|retry-test)
         if [[ ! -e "$0.$SCENARIO" ]]; then
           [[ "$*" = '--resume --request automation --preview' ]] || exit 2
           touch "$0.$SCENARIO"
           case "$SCENARIO" in
             retry-busy) event '"type":"sync","state":"busy"'; exit 0 ;;
             retry-locked) event '"type":"failed","code":"lifecycle_busy"'; exit 1 ;;
+            retry-test) event '"type":"failed","code":"test_active"'; exit 1 ;;
             retry-desktop) event '"type":"failed","code":"desktop_unavailable"'; exit 1 ;;
           esac
         fi
@@ -60,6 +61,12 @@ case "$4" in
         ;;
     esac
     case "$SCENARIO" in
+      cleanup_safari|cleanup_required)
+        [[ "$*" = '--renew --preview' && ! -e "$0.$SCENARIO" ]] || exit 2
+        touch "$0.$SCENARIO"
+        event "\"type\":\"failed\",\"code\":\"$SCENARIO\""
+        exit 1
+        ;;
       renew|renew-busy)
         [[ "$*" = '--renew --preview' ]] || exit 2
         if [[ "$SCENARIO" = renew-busy ]]; then
@@ -187,6 +194,10 @@ done
 [[ "$(SCENARIO=start probe sync --start)" = connected ]] || exit 1
 [[ "$(SCENARIO=resume probe sync --resume)" = connected ]] || exit 1
 [[ "$(SCENARIO=renew probe sync --renew)" = unpaired ]] || exit 1
+for scenario in cleanup_safari cleanup_required; do
+  if SCENARIO=$scenario probe sync --renew 2>"$work/error"; then exit 1; fi
+  [[ "$(cat "$work/error")" = "$scenario" ]] || exit 1
+done
 if SCENARIO=renew-busy probe sync --renew 2>"$work/error"; then exit 1; fi
 [[ "$(cat "$work/error")" = desktop_unavailable ]] || exit 1
 if SCENARIO=busy-revoked probe sync 2>"$work/error"; then exit 1; fi
@@ -203,7 +214,7 @@ done
 [[ "$(SCENARIO=permission probe sync)" = accessibility ]] || exit 1
 [[ "$(SCENARIO=request probe sync --request automation)" = connected ]] || exit 1
 [[ "$(SCENARIO=resume-request probe sync --resume --request accessibility)" = connected ]] || exit 1
-for scenario in retry-busy retry-locked retry-desktop; do
+for scenario in retry-busy retry-locked retry-desktop retry-test; do
   [[ "$(SCENARIO=$scenario probe sync --resume --request automation)" = connected ]] || exit 1
 done
 for scenario in pairing creating premature invalid-state incorrect-completion failed-exit signaled worker_unknown \
