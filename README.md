@@ -56,7 +56,9 @@ If the new tools need additional permissions, follow the prompts inside the virt
 
 ## Pair a disconnected Mac again
 
-If you chose **Disconnect Mac** in AccessLint, open Screen Reader Lab. Choose **Pair Again** when the app reports the disconnection. If a test is still closing, wait for cleanup and choose **Check Again**.
+If you chose **Disconnect Mac** in AccessLint, open Screen Reader Lab. Choose **Pair Again** when the app reports the disconnection. If a VoiceOver test is running, finish it in the app that started it and choose **Check Again**.
+
+After a restart, Screen Reader Lab clears old session locks when it can verify cleanup. If it asks you to quit Safari, save your work and quit Safari **inside the virtual Mac**, then choose **Check Again**. Safari on your physical Mac can stay open.
 
 Enter the new code in AccessLint, choose a workspace and approve the websites you want to test. The app reuses the existing virtual Mac. Choose **Later** to leave it disconnected.
 

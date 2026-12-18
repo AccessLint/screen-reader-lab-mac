@@ -109,6 +109,9 @@ private enum SetupFailure: String, Error, Decodable {
     case updateRolledBack = "update_rolled_back"
     case recoveryRequired = "recovery_required"
     case desktopUnavailable = "desktop_unavailable"
+    case testActive = "test_active"
+    case cleanupSafari = "cleanup_safari"
+    case cleanupRequired = "cleanup_required"
     case serviceNotPaused = "service_not_paused"
     case safariUnavailable = "safari_unavailable"
     case preparationFailed = "preparation_failed"
@@ -120,6 +123,17 @@ private enum SetupFailure: String, Error, Decodable {
     case serviceStartFailed = "service_start_failed"
     case connectionUnconfirmed = "connection_unconfirmed"
     case tunnelDNSUnavailable = "tunnel_dns_unavailable"
+
+    var desktopTitle: String? {
+        switch self {
+        case .testActive: "A VoiceOver test is running"
+        case .cleanupSafari: "Quit Safari inside the virtual Mac"
+        case .cleanupRequired: "A previous session didn’t finish cleanup"
+        case .desktopUnavailable: "The virtual Mac desktop is unavailable"
+        case .lifecycleBusy: "Another setup task is running"
+        default: nil
+        }
+    }
 
     var guidance: String {
         switch self {
@@ -150,7 +164,13 @@ private enum SetupFailure: String, Error, Decodable {
         case .preparationFailed:
             "Screen Reader Lab couldn’t prepare the VoiceOver tools. Check the virtual Mac and try again."
         case .desktopUnavailable:
-            "Wait for the test session and cleanup to finish, then try again."
+            "Screen Reader Lab couldn’t confirm the desktop is free. If you started a test in ChatGPT or Claude, end that session. Then choose Check Again."
+        case .testActive:
+            "A test is using Safari and VoiceOver inside the virtual Mac. Finish the test in the app that started it, then choose Check Again."
+        case .cleanupSafari:
+            "The virtual Mac restarted during a session. Save any work and quit Safari inside the virtual Mac, then choose Check Again. You can leave Safari open on this Mac."
+        case .cleanupRequired:
+            "Screen Reader Lab couldn’t verify that the last session ended safely. Choose Check Again. If this keeps happening, contact AccessLint support."
         case .serviceNotPaused:
             "After testing ends, pause the hosted service and try again."
         case .safariUnavailable:
@@ -294,7 +314,7 @@ private struct Runtime {
     @MainActor
     func run(
         _ operation: Operation,
-        retryWhenBusy: () async -> Bool,
+        retryWhenBusy: (SetupFailure) async -> Bool,
         update: @MainActor @Sendable (Update, Process) -> Void
     )
         async throws -> Outcome
@@ -308,13 +328,15 @@ private struct Runtime {
                 guard case .sync(.busy) = outcome else { return outcome }
                 busy = .desktopUnavailable
             } catch let failure as SetupFailure {
-                guard next.isSync, [.lifecycleBusy, .desktopUnavailable].contains(failure) else {
+                guard next.isSync,
+                    [.lifecycleBusy, .desktopUnavailable, .testActive].contains(failure)
+                else {
                     throw failure
                 }
                 busy = failure
             }
             guard next != .sync(.renew), retriesRemaining > 0 else { throw busy }
-            guard await retryWhenBusy() else { return .sync(.busy) }
+            guard await retryWhenBusy(busy) else { return .sync(.busy) }
             retriesRemaining -= 1
             next = next.recheck()
         }
@@ -745,10 +767,12 @@ private struct Runtime {
             withdraw()
         }
 
-        func waitForIdle(menu: ApplicationMenu, updates: AppUpdates?) async -> Bool {
+        func waitForIdle(_ reason: SetupFailure, menu: ApplicationMenu, updates: AppUpdates?) async
+            -> Bool
+        {
             guard !cancelRequested else { return false }
             launcher = nil
-            title = "Waiting for the virtual Mac…"
+            title = reason.desktopTitle ?? "Waiting for the virtual Mac…"
             indicator.setAccessibilityLabel(title)
             amount.stringValue = "Checking again in a few seconds."
             cancelButton.isEnabled = true
@@ -894,7 +918,7 @@ private enum HostedSetup {
                 let (runtime, operation) = try await probe()
                 let outcome = try await runtime.run(
                     operation,
-                    retryWhenBusy: { true },
+                    retryWhenBusy: { _ in true },
                     update: { update, _ in
                         if case .pairing = update { print("pairing") }
                     }
@@ -1133,13 +1157,17 @@ private enum HostedSetup {
                 } catch SetupFailure.serviceNotPaused where operation == .setup {
                     operation = .sync(.inspect)
                     continue
+                } catch let failure as SetupFailure where failure.desktopTitle != nil {
+                    guard let title = failure.desktopTitle,
+                        await ask(title, failure.guidance, "Check Again", "Later")
+                            == .alertFirstButtonReturn
+                    else { return }
+                    continue
                 } catch let failure as SetupFailure where operation == .connect || operation.isSync
                 {
                     guard await retryConnection(failure) else { return }
                     if failure == .pairingRevoked {
                         operation = .sync(.renew)
-                    } else if failure == .desktopUnavailable || failure == .lifecycleBusy {
-                        continue
                     } else if operation.isSync || failure == .workerUnavailable {
                         operation = .sync(.inspect)
                     }
@@ -1219,10 +1247,6 @@ private enum HostedSetup {
                 return await ask(
                     "Mac disconnected from AccessLint", failure.guidance, "Pair Again", "Later")
                     == .alertFirstButtonReturn
-            case .desktopUnavailable, .lifecycleBusy:
-                return await ask(
-                    "The virtual Mac is still busy", failure.guidance, "Check Again", "Later")
-                    == .alertFirstButtonReturn
             case .pairingDenied, .pairingExpired:
                 return await ask("Mac approval required", failure.guidance, "Try Again", "Cancel")
                     == .alertFirstButtonReturn
@@ -1263,7 +1287,7 @@ private enum HostedSetup {
             }
             let outcome = try await runtime.run(
                 operation,
-                retryWhenBusy: { await panel.waitForIdle(menu: menu, updates: updates) },
+                retryWhenBusy: { await panel.waitForIdle($0, menu: menu, updates: updates) },
                 update: { update, process in
                     if case .progress(.checking, _) = update { runningMac = runtime }
                     panel.update(update, process: process)
