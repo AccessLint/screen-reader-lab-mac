@@ -4,16 +4,18 @@ export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 
 root=$(cd "$(dirname "$0")/.." && pwd -P)
 source "$root/scripts/deployment-target.sh"
-export MACOSX_DEPLOYMENT_TARGET="$minimum_macos"
+swiftc=(xcrun swiftc -target "$host_target" -parse-as-library -swift-version 6 -warnings-as-errors)
 source_file="$root/Sources/HostedSetup.swift"
 menu_file="$root/Sources/ApplicationMenu.swift"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 "$root/scripts/prepare-sparkle.sh" "$work/sparkle"
-xcrun swiftc -parse-as-library -swift-version 6 -warnings-as-errors -F "$work/sparkle" -typecheck "$root"/Sources/*.swift
-xcrun swiftc -parse-as-library -swift-version 6 -warnings-as-errors "$menu_file" "$root/Tests/ApplicationMenuTests.swift" -o "$work/menu-tests"
+"${swiftc[@]}" -F "$work/sparkle" -typecheck "$root"/Sources/*.swift
+"${swiftc[@]}" "$menu_file" "$root/Tests/ApplicationMenuTests.swift" -o "$work/menu-tests"
+verify_deployment_target "$work/menu-tests"
 "$work/menu-tests"
-xcrun swiftc -parse-as-library -swift-version 6 -warnings-as-errors -D PROBE "$source_file" -o "$work/probe"
+"${swiftc[@]}" -D PROBE "$source_file" -o "$work/probe"
+verify_deployment_target "$work/probe"
 
 runtime="$work/Test Runtime"
 mkdir -p "$runtime/scripts"

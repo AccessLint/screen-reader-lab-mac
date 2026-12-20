@@ -5,6 +5,10 @@ import Foundation
     import Sparkle
 #endif
 
+private let observerName =
+    Bundle.main.object(forInfoDictionaryKey: "ObserverName") as? String
+    ?? "Screen Reader Lab observer"
+
 private enum Permission: String, Decodable {
     case automation, accessibility
     case appleScript = "voiceover-applescript"
@@ -25,13 +29,13 @@ private enum Permission: String, Decodable {
     var instruction: String {
         switch self {
         case .automation:
-            "AccessLint VoiceOver Observer needs Automation to send commands to VoiceOver and read its announcements during tests.\n\nOn the virtual Mac, open System Settings → Privacy & Security → Automation. Under AccessLint VoiceOver Observer, turn on VoiceOver."
+            "\(observerName) needs Automation to send commands to VoiceOver and read its announcements during tests.\n\nOn the virtual Mac, open System Settings → Privacy & Security → Automation. Under \(observerName), turn on VoiceOver."
         case .accessibility:
-            "AccessLint VoiceOver Observer uses Accessibility to check which Safari window has focus and interact with the test page.\n\nOn the virtual Mac, open System Settings → Privacy & Security → Accessibility. Turn on Device Control and Data Access for AccessLint VoiceOver Observer.\n\n\(Self.passwordHint)"
+            "\(observerName) uses Accessibility to check which Safari window has focus and interact with the test page.\n\nIn the virtual Mac, open System Settings → Privacy & Security → Accessibility. If you don’t see Accessibility, choose Device Control and Data Access. Turn on \(observerName).\n\n\(Self.passwordHint)"
         case .appleScript:
-            "AccessLint VoiceOver Observer uses AppleScript to move the VoiceOver cursor and activate items on the page.\n\nOn the virtual Mac, open VoiceOver Utility → General. Turn on “Allow VoiceOver to be controlled with AppleScript.”\n\n\(Self.passwordHint)"
+            "\(observerName) uses AppleScript to move the VoiceOver cursor and activate items on the page.\n\nOn the virtual Mac, open VoiceOver Utility → General. Turn on “Allow VoiceOver to be controlled with AppleScript.”\n\n\(Self.passwordHint)"
         case .screenRecording:
-            "AccessLint VoiceOver Observer needs Screen Recording to show Safari and the VoiceOver cursor in live previews. Setup requires this access even if you don’t plan to watch tests.\n\nOn the virtual Mac, open System Settings → Privacy & Security → Screen & System Audio Recording. Turn on AccessLint VoiceOver Observer.\n\n\(Self.passwordHint)"
+            "\(observerName) needs Screen Recording to show Safari and the VoiceOver cursor in live previews. Setup requires this access even if you don’t plan to watch tests.\n\nOn the virtual Mac, open System Settings → Privacy & Security → Screen & System Audio Recording. Turn on \(observerName).\n\n\(Self.passwordHint)"
         }
     }
 }
@@ -176,7 +180,7 @@ private enum SetupFailure: String, Error, Decodable {
         case .safariUnavailable:
             "Quit Safari on the virtual Mac, then try again."
         case .permissionCheckFailed:
-            "On the virtual Mac, turn on VoiceOver. Check AccessLint VoiceOver Observer in System Settings → Privacy & Security and AppleScript control in VoiceOver Utility → General. Then try again."
+            "On the virtual Mac, turn on VoiceOver. Check \(observerName) in System Settings → Privacy & Security and AppleScript control in VoiceOver Utility → General. Then try again."
         case .pairingDenied:
             "AccessLint denied the request. Try again to get a new verification code."
         case .pairingExpired:
