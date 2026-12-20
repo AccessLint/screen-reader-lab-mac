@@ -83,10 +83,25 @@ cp "$root/Resources/PrivacyInfo.xcprivacy" "$contents/Resources/PrivacyInfo.xcpr
   echo "Use a hosted runtime that supports pairing a disconnected Mac again." >&2
   exit 1
 }
+[[ "$(plutil -extract base raw -expect string -o - "$runtime/release.json")" = ghcr.io/cirruslabs/macos-tahoe-base@sha256:* ]] || {
+  echo "Use a hosted runtime with the macOS Tahoe base image." >&2
+  exit 1
+}
 [[ -x "$runtime/scripts/screen-reader-lab" && -f "$runtime/host/hosted.sh" ]] || {
   echo "Missing Screen Reader Lab CLI in the hosted runtime." >&2
   exit 1
 }
+
+observers=("$runtime"/guest/native/darwin-arm64/*.app)
+observer=${observers[0]}
+observer_plist="$observer/Contents/Info.plist"
+if [[ ${#observers[@]} != 1 || ! -f "$observer_plist" || "$(plutil -extract CFBundleIdentifier raw -expect string -o - "$observer_plist")" != com.accesslint.voiceover.observer ]]; then
+  echo 'Expected one Screen Reader Lab observer in the hosted runtime.' >&2
+  exit 1
+fi
+observer_name=$(plutil -extract CFBundleName raw -expect string -o - "$observer_plist")
+observer_executable=$(plutil -extract CFBundleExecutable raw -expect string -o - "$observer_plist")
+verify_deployment_target "$observer/Contents/MacOS/$observer_executable"
 
 if [[ "$release" = true ]]; then
   revision=$(plutil -extract revision raw -expect string -o - "$root/runtime.lock.json")
@@ -96,7 +111,6 @@ if [[ "$release" = true ]]; then
     echo 'Expected a clean release build of the pinned runtime.' >&2
     exit 1
   }
-  observer="$runtime/guest/native/darwin-arm64/AccessLint VoiceOver Observer.app"
   xcrun stapler validate "$observer"
   for binary in "$observer" "$runtime/runtime/tart.app" "$runtime/runtime/bun" "$runtime/guest/bin/cloudflared"; do
     codesign --verify --deep --strict "$binary"
@@ -122,6 +136,7 @@ plutil -insert LSMinimumSystemVersion -string "$minimum_macos" "$plist"
 plutil -insert CFBundleExecutable -string HostedSetup "$plist"
 plutil -insert CFBundleIdentifier -string "$identifier" "$plist"
 plutil -insert CFBundleName -string "${name%.app}" "$plist"
+plutil -insert ObserverName -string "$observer_name" "$plist"
 plutil -insert CFBundlePackageType -string APPL "$plist"
 plutil -insert CFBundleVersion -string "$build" "$plist"
 plutil -insert CFBundleShortVersionString -string "$version" "$plist"

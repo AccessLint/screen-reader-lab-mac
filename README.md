@@ -2,7 +2,7 @@
 
 [Screen Reader Lab](https://github.com/AccessLint/screen-reader-lab) runs VoiceOver and Safari in a dedicated macOS virtual machine so you can check websites through AccessLint.
 
-You’ll need an Apple silicon Mac running macOS 26 or later that can run macOS 27 in a virtual machine. The initial download is about 32 GB.
+You’ll need an Apple silicon Mac running macOS 26 or later. Screen Reader Lab downloads a macOS Tahoe virtual machine (about 27 GB) on first setup.
 
 ## Set up your Mac
 
@@ -12,7 +12,7 @@ You’ll need an Apple silicon Mac running macOS 26 or later that can run macOS 
 4. Sign in and enter the code. Choose a workspace, name your Mac, and approve the websites AccessLint can open.
 5. Once you see **Connected to AccessLint**, choose **Set Up ChatGPT or Claude** or **Done**. You can also [set up chat on another computer](https://app.accesslint.com/settings/voiceover_workers/chat). Use the same AccessLint account and workspace you chose for this Mac.
 
-Before the first download, Screen Reader Lab checks available storage on the volume where it will create the virtual Mac. If space looks low or the estimate is unavailable, free up space and choose **Check Again**. Choose **Download Anyway** if you want to proceed, for example when retrying a partial download. A fresh download is about 32 GB and expands to a virtual disk of about 39 GB. Actual storage use varies.
+Before the first download, Screen Reader Lab checks available storage on the volume where it will create the virtual Mac. If space looks low or the estimate is unavailable, free up space and choose **Check Again**. Choose **Download Anyway** if you want to proceed, for example when retrying a partial download. The download expands to a virtual disk of about 50 GB. Actual storage use varies.
 
 Keep your Mac awake and the virtual Mac signed in after closing setup.
 
@@ -24,14 +24,14 @@ If setup shows **Waiting for DNS**, the Mac is already paired. Keep the virtual 
 
 Make these changes in the virtual Mac’s desktop. Your everyday Mac’s privacy settings stay unchanged.
 
-| Permission | What AccessLint VoiceOver Observer uses it for |
+| Permission | What Screen Reader Lab observer uses it for |
 | --- | --- |
 | Automation | Send commands to VoiceOver and read announcements. |
 | Accessibility | Check which Safari window has focus and interact with the test page. |
 | VoiceOver AppleScript control | Move the VoiceOver cursor and activate page items. |
 | Screen Recording | Show Safari and the VoiceOver cursor during live previews. Setup checks this even if you never choose **Watch live**. |
 
-If you denied a request, open **System Settings → Privacy & Security** in the virtual Mac and enable the requested access for **AccessLint VoiceOver Observer**. For AppleScript, use **VoiceOver Utility → General** instead. Return to Screen Reader Lab and choose **Check Again**.
+If you denied a request, open **System Settings → Privacy & Security** in the virtual Mac and enable the requested access for **Screen Reader Lab observer**. For AppleScript, use **VoiceOver Utility → General** instead. Return to Screen Reader Lab and choose **Check Again**.
 
 ## Manage your virtual Mac
 
