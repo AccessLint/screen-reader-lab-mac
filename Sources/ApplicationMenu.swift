@@ -142,6 +142,15 @@ class AppWindow: NSWindow {
         isReleasedWhenClosed = false
     }
 
+    func setKeyViewLoop(_ buttons: [NSButton]) {
+        initialFirstResponder = buttons.first
+        guard buttons.count > 1 else { return }
+        for (button, next) in zip(buttons, buttons.dropFirst()) {
+            button.nextKeyView = next
+        }
+        buttons.last?.nextKeyView = buttons.first
+    }
+
     func installContent(_ stack: NSStackView, width: CGFloat) {
         let padding = stack.edgeInsets.left + stack.edgeInsets.right
         for case let field as NSTextField in stack.arrangedSubviews {
@@ -218,8 +227,7 @@ final class SettingsWindow: AppWindow {
             section("App updates", "This build doesn’t include an update feed.")
         }
         installContent(stack, width: 410)
-        initialFirstResponder = reveal
-        recalculateKeyViewLoop()
+        setKeyViewLoop(updates == nil ? [reveal] : [reveal, automatic])
     }
 
     func show() {

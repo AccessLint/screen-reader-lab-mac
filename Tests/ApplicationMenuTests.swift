@@ -33,7 +33,11 @@ private enum ApplicationMenuTests {
             precondition(element(automatic)?.accessibilityRole() == .checkBox)
             precondition(
                 element(automatic)?.accessibilityTitle() == "Automatically check for updates")
-            precondition(reveal.nextValidKeyView === automatic)
+            precondition(automatic.acceptsFirstResponder, "Update checkbox rejects focus")
+            precondition(
+                automatic.canBecomeKeyView, "Update checkbox is excluded from Tab navigation")
+            precondition(
+                reveal.nextValidKeyView === automatic, "Tab should reach the update checkbox")
             precondition(automatic.previousValidKeyView === reveal)
             precondition(window.makeFirstResponder(automatic))
             automatic.performClick(nil)
