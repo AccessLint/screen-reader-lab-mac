@@ -24,6 +24,7 @@ private enum ApplicationMenuTests {
             ])
         let buttons = stack.arrangedSubviews.compactMap { $0 as? NSButton }
         precondition(buttons.count == (updates == nil ? 1 : 2))
+        precondition(buttonsInKeyViewLoop(of: window) == buttons)
         let reveal = buttons[0]
         precondition(element(reveal)?.accessibilityRole() == .button)
         precondition(element(reveal)?.accessibilityTitle() == "Show Storage in Finder")
@@ -33,12 +34,6 @@ private enum ApplicationMenuTests {
             precondition(element(automatic)?.accessibilityRole() == .checkBox)
             precondition(
                 element(automatic)?.accessibilityTitle() == "Automatically check for updates")
-            precondition(automatic.acceptsFirstResponder, "Update checkbox rejects focus")
-            precondition(
-                automatic.canBecomeKeyView, "Update checkbox is excluded from Tab navigation")
-            precondition(
-                reveal.nextValidKeyView === automatic, "Tab should reach the update checkbox")
-            precondition(automatic.previousValidKeyView === reveal)
             precondition(window.makeFirstResponder(automatic))
             automatic.performClick(nil)
             precondition(updates.automaticallyChecksForUpdates)

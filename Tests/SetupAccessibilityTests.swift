@@ -30,18 +30,18 @@ private enum SetupAccessibilityTests {
         let panel = SetupPrompt(
             title: "Stop the virtual Mac?", detail: "Save your work before shutting down.",
             buttons: ["Cancel", "Stop Virtual Mac"])
-        guard let cancel = panel.initialFirstResponder as? NSButton,
-            let stop = cancel.nextValidKeyView as? NSButton
+        let buttons = buttonsInKeyViewLoop(of: panel)
+        guard buttons.count == 2, let cancel = buttons.first, let stop = buttons.last
         else { fatalError("Missing shutdown actions") }
         precondition(cancel.title == "Cancel" && cancel.keyEquivalent == "\r")
         precondition(stop.title == "Stop Virtual Mac" && stop.keyEquivalent.isEmpty)
-        precondition(stop.nextValidKeyView === cancel)
+        precondition(panel.makeFirstResponder(stop))
     }
 
     private static func checkPermissions(supportsSettings: Bool) async throws {
         let panel = PermissionPanel(supportsSettings: supportsSettings, pollInterval: .zero)
-        guard let shortcut = panel.initialFirstResponder as? NSButton,
-            let cancel = shortcut.nextValidKeyView as? NSButton
+        let buttons = buttonsInKeyViewLoop(of: panel)
+        guard buttons.count == 2, let shortcut = buttons.first, let cancel = buttons.last
         else { fatalError("Missing permission actions") }
         precondition(shortcut.keyEquivalent == "\r" && cancel.keyEquivalent == "\u{1b}")
         for permission in Permission.allCases {
@@ -83,11 +83,12 @@ private enum SetupAccessibilityTests {
         let panel = PairingPanel(pairing, cancel: NSButton(), clipboard: clipboard) { _ in false }
         defer { panel.dismiss() }
         let views = content(panel)
+        let buttons = buttonsInKeyViewLoop(of: panel)
         guard let row = views[1] as? NSStackView,
             let code = row.arrangedSubviews.first as? NSTextField,
-            let copy = panel.initialFirstResponder as? NSButton,
-            let open = copy.nextValidKeyView as? NSButton,
-            let cancel = open.nextValidKeyView as? NSButton,
+            let copy = buttons.first,
+            let cancel = buttons.first(where: { $0.title == "Cancel" }),
+            let open = buttons.first(where: { $0.title == "Open AccessLint" }),
             let expiry = views[2] as? NSTextField, let status = views[3] as? NSTextField
         else { fatalError("Missing pairing controls") }
         precondition(element(code)?.accessibilityLabel() == "Verification code")
@@ -96,7 +97,8 @@ private enum SetupAccessibilityTests {
         precondition(element(copy)?.accessibilityLabel() == "Copy verification code")
         precondition(copy.keyEquivalent == "c" && copy.keyEquivalentModifierMask == .command)
         precondition(open.keyEquivalent == "\r" && cancel.keyEquivalent == "\u{1b}")
-        precondition(cancel.nextValidKeyView === copy)
+        precondition(buttons == [copy, cancel, open])
+        precondition(panel.makeFirstResponder(open))
         let deadline = expiry.stringValue
         precondition(deadline.hasPrefix("Expires at "))
         let canWrite = clipboard.setString("Test", forType: .string)

@@ -140,15 +140,7 @@ class AppWindow: NSWindow {
             contentRect: .zero, styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered, defer: false)
         isReleasedWhenClosed = false
-    }
-
-    func setKeyViewLoop(_ buttons: [NSButton]) {
-        initialFirstResponder = buttons.first
-        guard buttons.count > 1 else { return }
-        for (button, next) in zip(buttons, buttons.dropFirst()) {
-            button.nextKeyView = next
-        }
-        buttons.last?.nextKeyView = buttons.first
+        autorecalculatesKeyViewLoop = true
     }
 
     func installContent(_ stack: NSStackView, width: CGFloat) {
@@ -170,6 +162,7 @@ class AppWindow: NSWindow {
         ])
         contentMinSize = NSSize(width: width + padding, height: stack.fittingSize.height)
         setContentSize(contentMinSize)
+        recalculateKeyViewLoop()
         center()
     }
 }
@@ -227,7 +220,7 @@ final class SettingsWindow: AppWindow {
             section("App updates", "This build doesn’t include an update feed.")
         }
         installContent(stack, width: 410)
-        setKeyViewLoop(updates == nil ? [reveal] : [reveal, automatic])
+        initialFirstResponder = reveal
     }
 
     func show() {

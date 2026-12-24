@@ -11,11 +11,11 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 "$root/scripts/prepare-sparkle.sh" "$work/sparkle"
 "${swiftc[@]}" -F "$work/sparkle" -typecheck "$root"/Sources/*.swift
-"${swiftc[@]}" "$menu_file" "$root/Tests/ApplicationMenuTests.swift" -o "$work/menu-tests"
+"${swiftc[@]}" "$menu_file" "$root/Tests/KeyViewLoop.swift" "$root/Tests/ApplicationMenuTests.swift" -o "$work/menu-tests"
 verify_deployment_target "$work/menu-tests"
 "$work/menu-tests"
 "${swiftc[@]}" -D SETUP_TESTS -F "$work/sparkle" -Xlinker -rpath -Xlinker "$work/sparkle" \
-  "$root"/Sources/*.swift "$root/Tests/SetupAccessibilityTests.swift" -o "$work/setup-tests"
+  "$root"/Sources/*.swift "$root/Tests/KeyViewLoop.swift" "$root/Tests/SetupAccessibilityTests.swift" -o "$work/setup-tests"
 verify_deployment_target "$work/setup-tests"
 "$work/setup-tests"
 "${swiftc[@]}" -D PROBE "$source_file" -o "$work/probe"

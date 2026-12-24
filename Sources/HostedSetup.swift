@@ -621,6 +621,7 @@ struct Runtime {
                 if index == 0 {
                     button.keyEquivalent = "\r"
                     button.keyEquivalentModifierMask = []
+                    initialFirstResponder = button
                 }
                 actions.addArrangedSubview(button)
             }
@@ -633,7 +634,6 @@ struct Runtime {
             stack.spacing = 20
             stack.edgeInsets = NSEdgeInsets(top: 20, left: 20, bottom: 20, right: 20)
             installContent(stack, width: width)
-            setKeyViewLoop(actions.arrangedSubviews.reversed().compactMap { $0 as? NSButton })
         }
 
         func present() async -> Response {
@@ -694,7 +694,7 @@ struct Runtime {
             stack.spacing = 16
             stack.edgeInsets = NSEdgeInsets(top: 20, left: 20, bottom: 20, right: 20)
             installContent(stack, width: 420)
-            setKeyViewLoop([shortcut, cancel])
+            initialFirstResponder = shortcut
         }
 
         func show(_ permission: Permission) throws {
@@ -859,7 +859,7 @@ struct Runtime {
                 guard !Task.isCancelled else { return }
                 self?.expire()
             }
-            setKeyViewLoop([copyButton, openButton, cancelButton])
+            initialFirstResponder = copyButton
         }
 
         @objc private func copyCode() {
