@@ -11,9 +11,13 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 "$root/scripts/prepare-sparkle.sh" "$work/sparkle"
 "${swiftc[@]}" -F "$work/sparkle" -typecheck "$root"/Sources/*.swift
-"${swiftc[@]}" "$menu_file" "$root/Tests/ApplicationMenuTests.swift" -o "$work/menu-tests"
+"${swiftc[@]}" "$menu_file" "$root/Tests/KeyViewLoop.swift" "$root/Tests/ApplicationMenuTests.swift" -o "$work/menu-tests"
 verify_deployment_target "$work/menu-tests"
 "$work/menu-tests"
+"${swiftc[@]}" -D SETUP_TESTS -F "$work/sparkle" -Xlinker -rpath -Xlinker "$work/sparkle" \
+  "$root"/Sources/*.swift "$root/Tests/KeyViewLoop.swift" "$root/Tests/SetupAccessibilityTests.swift" -o "$work/setup-tests"
+verify_deployment_target "$work/setup-tests"
+"$work/setup-tests"
 "${swiftc[@]}" -D PROBE "$source_file" -o "$work/probe"
 verify_deployment_target "$work/probe"
 
@@ -42,6 +46,21 @@ event() {
   printf '{"version":1,"operationId":"%s","targetId":"accesslint-voiceover-hosted",%s}\n' "$id" "$1"
 }
 id=$3
+if [[ -n ${GUIDE_ACTIONS:-} ]]; then
+  IFS='|' read -r expected result < "$0.guide"
+  [[ "${*:4}" = "$expected --preview" ]] || exit 2
+  sed -i '' '1d' "$0.guide"
+  case "$result" in
+    verified) event '"type":"completed","cursorVerified":true' ;;
+    unverified) event '"type":"completed","cursorVerified":false' ;;
+    connected)
+      event '"type":"progress","step":"connecting"'
+      event '"type":"sync","state":"connected"'
+      ;;
+    *) event "\"type\":\"permissionRequired\",\"permission\":\"$result\"" ;;
+  esac
+  exit 0
+fi
 case "$4" in
   sync)
     [[ $5 = 17 ]] || exit 2
@@ -233,6 +252,60 @@ for scenario in pairing creating premature invalid-state incorrect-completion fa
 done
 [[ "$(probe setup)" = screen-recording ]] || exit 1
 [[ "$(probe authorize screen-recording)" = verified ]] || exit 1
+[[ "$(probe download-details)" = *"guide you through granting"* ]] || exit 1
+guide="$runtime/scripts/screen-reader-lab.guide"
+cat > "$guide" <<'STEPS'
+setup|voiceover-applescript
+authorize voiceover-applescript|voiceover-applescript
+authorize voiceover-applescript|screen-recording
+authorize screen-recording|screen-recording
+verify|verified
+STEPS
+[[ "$(GUIDE_ACTIONS='settings settings' probe setup)" = $'voiceover-applescript\nscreen-recording\nverified' && ! -s "$guide" ]] || exit 1
+
+echo '{"interfaceVersion":1,"supportsWorkerSync":true,"supportsPairingRenewal":true,"supportsPermissionSettings":true,"provisionsGuestPermissions":true}' > "$runtime/release.json"
+details=$(probe download-details)
+for phrase in "Automation" "Accessibility" "AppleScript" "Screen Recording" "automatic reading" "privacy settings stay unchanged"; do
+  [[ "$details" = *"$phrase"* ]] || exit 1
+done
+echo 'setup|verified' > "$guide"
+[[ "$(GUIDE_ACTIONS=cancel probe setup)" = verified && ! -s "$guide" ]] || exit 1
+echo 'setup|unverified' > "$guide"
+if GUIDE_ACTIONS=cancel probe setup >"$work/output" 2>"$work/error"; then exit 1; fi
+[[ ! -s "$work/output" && "$(cat "$work/error")" = runtime_unavailable && ! -s "$guide" ]] || exit 1
+
+cat > "$guide" <<'STEPS'
+setup|automation
+authorize automation|automation
+verify|automation
+settings automation|automation
+verify|accessibility
+authorize accessibility|accessibility
+settings accessibility|accessibility
+verify|voiceover-applescript
+authorize voiceover-applescript|voiceover-applescript
+settings voiceover-applescript|screen-recording
+authorize screen-recording|screen-recording
+settings screen-recording|screen-recording
+verify|verified
+STEPS
+steps=$(GUIDE_ACTIONS='poll settings poll settings poll settings settings poll' probe setup)
+[[ "$steps" = $'automation\naccessibility\nvoiceover-applescript\nscreen-recording\nverified' && ! -s "$guide" ]] || exit 1
+
+cat > "$guide" <<'STEPS'
+sync 17 --resume|accessibility
+sync 17 --resume --request accessibility|accessibility
+sync 17 --resume --settings accessibility|accessibility
+sync 17 --resume|connected
+STEPS
+[[ "$(GUIDE_ACTIONS='settings poll' probe sync --resume)" = $'accessibility\nconnected' && ! -s "$guide" ]] || exit 1
+
+cat > "$guide" <<'STEPS'
+setup|automation
+authorize automation|automation
+STEPS
+if GUIDE_ACTIONS=cancel probe setup >"$work/output" 2>"$work/error"; then exit 1; fi
+[[ "$(cat "$work/output")" = automation && "$(cat "$work/error")" = cancelled && ! -s "$guide" ]] || exit 1
 if probe verify 2>"$work/error"; then
   echo 'The app accepted a response for another operation.' >&2
   exit 1
