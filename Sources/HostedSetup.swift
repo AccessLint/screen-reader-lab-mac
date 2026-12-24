@@ -9,10 +9,24 @@ private let observerName =
     Bundle.main.object(forInfoDictionaryKey: "ObserverName") as? String
     ?? "Screen Reader Lab observer"
 
-private enum Permission: String, Decodable {
+enum Permission: String, Decodable, CaseIterable {
     case automation, accessibility
     case appleScript = "voiceover-applescript"
     case screenRecording = "screen-recording"
+
+    var step: String {
+        let index = Self.allCases.prefix { $0 != self }.count + 1
+        return "Step \(index) of \(Self.allCases.count)"
+    }
+
+    var shortcut: String {
+        switch self {
+        case .automation: "Open Automation Settings"
+        case .accessibility: "Open Accessibility Settings"
+        case .appleScript: "Open VoiceOver Utility"
+        case .screenRecording: "Open Recording Settings"
+        }
+    }
 
     var title: String {
         switch self {
@@ -29,15 +43,20 @@ private enum Permission: String, Decodable {
     var instruction: String {
         switch self {
         case .automation:
-            "\(observerName) needs Automation to send commands to VoiceOver and read its announcements during tests.\n\nOn the virtual Mac, open System Settings → Privacy & Security → Automation. Under \(observerName), turn on VoiceOver."
+            "In the virtual Mac, allow \(observerName) to control VoiceOver so it can send commands and read announcements.\n\nIf you missed the prompt, open System Settings → Privacy & Security → Automation. Under \(observerName), turn on VoiceOver."
         case .accessibility:
             "\(observerName) uses Accessibility to check which Safari window has focus and interact with the test page.\n\nIn the virtual Mac, open System Settings → Privacy & Security → Accessibility. If you don’t see Accessibility, choose Device Control and Data Access. Turn on \(observerName).\n\n\(Self.passwordHint)"
         case .appleScript:
             "\(observerName) uses AppleScript to move the VoiceOver cursor and activate items on the page.\n\nOn the virtual Mac, open VoiceOver Utility → General. Turn on “Allow VoiceOver to be controlled with AppleScript.”\n\n\(Self.passwordHint)"
         case .screenRecording:
-            "\(observerName) needs Screen Recording to show Safari and the VoiceOver cursor in live previews. Setup requires this access even if you don’t plan to watch tests.\n\nOn the virtual Mac, open System Settings → Privacy & Security → Screen & System Audio Recording. Turn on \(observerName).\n\n\(Self.passwordHint)"
+            "Screen Recording lets you see Safari and the VoiceOver cursor in live previews. Setup requires this access even if you don’t plan to watch tests.\n\nIn the virtual Mac’s prompt, choose Open System Settings. Under Privacy & Security → Screen & System Audio Recording, turn on \(observerName).\n\n\(Self.passwordHint)"
         }
     }
+}
+
+private enum PermissionAction: Equatable {
+    case request(Permission)
+    case settings(Permission)
 }
 
 private enum Operation: Equatable {
@@ -45,20 +64,20 @@ private enum Operation: Equatable {
         case inspect, start, resume, renew
     }
 
-    case sync(SyncAction, request: Permission? = nil)
+    case sync(SyncAction, PermissionAction? = nil)
     case setup, verify, connect
-    case authorize(Permission)
+    case permission(PermissionAction)
 
     var isSync: Bool {
         if case .sync = self { return true }
         return false
     }
 
-    func recheck(request: Permission? = nil) -> Self {
+    func recheck(_ permission: PermissionAction? = nil) -> Self {
         if case .sync(let action, _) = self {
-            return .sync(action == .resume ? .resume : .inspect, request: request)
+            return .sync(action == .resume ? .resume : .inspect, permission)
         }
-        if let request { return .authorize(request) }
+        if let permission { return .permission(permission) }
         return .verify
     }
 
@@ -69,17 +88,22 @@ private enum Operation: Equatable {
             if action == .start { args.append("--start") }
             if action == .resume { args.append("--resume") }
             if action == .renew { args.append("--renew") }
-            if let permission { args += ["--request", permission.rawValue] }
+            switch permission {
+            case .request(let name): args += ["--request", name.rawValue]
+            case .settings(let name): args += ["--settings", name.rawValue]
+            case nil: break
+            }
             return args
         case .setup: return ["setup"]
         case .verify: return ["verify"]
         case .connect: return ["connect", "--build", build]
-        case .authorize(let permission): return ["authorize", permission.rawValue]
+        case .permission(.request(let name)): return ["authorize", name.rawValue]
+        case .permission(.settings(let name)): return ["settings", name.rawValue]
         }
     }
 }
 
-private struct Pairing {
+struct Pairing {
     static let approvalURL = URL(string: "https://app.accesslint.com/settings/voiceover_workers")!
     static let chatSetupURL = approvalURL.appending(path: "chat")
     let userCode: String
@@ -199,10 +223,22 @@ private enum SetupFailure: String, Error, Decodable {
     }
 }
 
-private struct Runtime {
+struct Runtime {
     let root: URL
     let build: String
     let imageSize: ImageSize?
+    let supportsPermissionSettings: Bool
+    private let provisionsGuestPermissions: Bool
+
+    var downloadDetails: String {
+        let size = imageSize?.downloadDescription ?? "The download is tens of gigabytes."
+        let permissions =
+            provisionsGuestPermissions
+            ? "Inside the new virtual Mac, setup will try to grant \(observerName) Automation to control VoiceOver, Accessibility to interact with Safari and Screen Recording for live previews.\n\nSetup also enables AppleScript control of VoiceOver and turns off automatic reading of web pages."
+            : "Setup will guide you through granting \(observerName) access inside the virtual Mac."
+        return
+            "Screen Reader Lab installs a virtual Mac to test websites with VoiceOver in Safari. \(size)\n\n\(permissions)\n\nYour Mac’s privacy settings stay unchanged."
+    }
 
     struct ImageSize: Decodable {
         let downloadBytes: Int64
@@ -231,6 +267,8 @@ private struct Runtime {
         let interfaceVersion: Int
         let supportsWorkerSync: Bool?
         let supportsPairingRenewal: Bool?
+        let supportsPermissionSettings: Bool?
+        let provisionsGuestPermissions: Bool?
         let imageSize: ImageSize?
     }
 
@@ -248,6 +286,8 @@ private struct Runtime {
         self.root = root
         self.build = build
         imageSize = release.imageSize
+        supportsPermissionSettings = release.supportsPermissionSettings == true
+        provisionsGuestPermissions = release.provisionsGuestPermissions == true
     }
 
     enum Step: String, Decodable {
@@ -267,6 +307,43 @@ private struct Runtime {
         case sync(SyncState)
         case permissionRequired(Permission)
         case verified, connected
+    }
+
+    @MainActor
+    fileprivate func guidePermissions(
+        from first: Permission, after operation: Operation,
+        show: (Permission) throws -> Void,
+        waitForApproval: () async throws -> Bool,
+        update: @MainActor @Sendable (Update, Process) -> Void
+    ) async throws -> Outcome {
+        var requested = Set<Permission>()
+        var permission = first
+        var previous: Permission?
+        var deadline = ContinuousClock.now
+        repeat {
+            if permission != previous {
+                try show(permission)
+                previous = permission
+            }
+            let action: PermissionAction?
+            if requested.insert(permission).inserted {
+                deadline = ContinuousClock.now + .seconds(300)
+                action = .request(permission)
+            } else if try await waitForApproval() {
+                if supportsPermissionSettings {
+                    action = .settings(permission)
+                } else {
+                    action = permission == .appleScript ? .request(permission) : nil
+                }
+            } else {
+                action = nil
+            }
+            let outcome = try await invoke(operation.recheck(action), update: update)
+            if case .sync(.busy) = outcome { throw SetupFailure.desktopUnavailable }
+            guard case .permissionRequired(let next) = outcome else { return outcome }
+            permission = next
+        } while ContinuousClock.now < deadline
+        return .permissionRequired(permission)
     }
 
     private func launch(_ process: Process) throws -> AsyncStream<Int32> {
@@ -316,7 +393,7 @@ private struct Runtime {
     }
 
     @MainActor
-    func run(
+    fileprivate func run(
         _ operation: Operation,
         retryWhenBusy: (SetupFailure) async -> Bool,
         update: @MainActor @Sendable (Update, Process) -> Void
@@ -460,35 +537,18 @@ private struct Runtime {
     extension SPUUpdater: UpdatePreferences {}
 
     @MainActor
-    private class SetupWindow: NSWindow {
+    class SetupWindow: AppWindow {
         private static weak var current: SetupWindow?
         private(set) static var hiddenByUser = false
 
-        init(size: NSSize = .zero) {
-            super.init(
-                contentRect: NSRect(origin: .zero, size: size),
-                styleMask: [.titled, .closable, .miniaturizable, .resizable],
-                backing: .buffered, defer: false)
-            isReleasedWhenClosed = false
-            contentMinSize = size
-        }
-
-        func install(_ stack: NSStackView, instructions: NSTextField, width: CGFloat) {
-            guard let contentView else { return }
-            let padding = stack.edgeInsets.left + stack.edgeInsets.right
-            instructions.preferredMaxLayoutWidth = width
-            stack.translatesAutoresizingMaskIntoConstraints = false
-            contentView.addSubview(stack)
-            NSLayoutConstraint.activate([
-                stack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
-                stack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
-                stack.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
-                instructions.widthAnchor.constraint(greaterThanOrEqualToConstant: width),
-                instructions.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -padding),
-            ])
-            contentMinSize = NSSize(width: width + padding, height: stack.fittingSize.height)
-            setContentSize(contentMinSize)
-            center()
+        func announce(_ message: String) {
+            guard isVisible, !isMiniaturized, !NSApp.isHidden else { return }
+            NSAccessibility.post(
+                element: self, notification: .announcementRequested,
+                userInfo: [
+                    .announcement: message,
+                    .priority: NSAccessibilityPriorityLevel.medium.rawValue,
+                ])
         }
 
         override func makeKeyAndOrderFront(_ sender: Any?) {
@@ -543,7 +603,7 @@ private struct Runtime {
     }
 
     @MainActor
-    private final class SetupPrompt: SetupWindow {
+    final class SetupPrompt: SetupWindow {
         enum Response {
             case choice(NSApplication.ModalResponse)
             case checkForUpdates, stopVirtualMac
@@ -573,7 +633,7 @@ private struct Runtime {
             stack.alignment = .leading
             stack.spacing = 20
             stack.edgeInsets = NSEdgeInsets(top: 20, left: 20, bottom: 20, right: 20)
-            install(stack, instructions: instructions, width: width)
+            installContent(stack, width: width)
             recalculateKeyViewLoop()
         }
 
@@ -601,44 +661,186 @@ private struct Runtime {
     }
 
     @MainActor
-    private final class PairingPanel: SetupWindow {
+    final class PermissionPanel: SetupWindow {
+        private let step = NSTextField(wrappingLabelWithString: "")
+        private let instructions = NSTextField(wrappingLabelWithString: "")
+        private let shortcut = SetupButton(title: "", target: nil, action: nil)
+        private let cancel = SetupButton(title: "Cancel", target: nil, action: nil)
+        private let supportsSettings: Bool
+        private let pollInterval: Duration
+        private var delay: Task<Void, Never>?
+        private var launcher: Process?
+        private(set) var cancelled = false
+        private var openSettings = false
+
+        init(supportsSettings: Bool, pollInterval: Duration) {
+            self.supportsSettings = supportsSettings
+            self.pollInterval = pollInterval
+            super.init()
+            step.font = .boldSystemFont(ofSize: NSFont.systemFontSize)
+            step.cell?.setAccessibilityRole(.headingRole)
+            shortcut.target = self
+            shortcut.action = #selector(openPane)
+            shortcut.keyEquivalent = "\r"
+            shortcut.keyEquivalentModifierMask = []
+            cancel.target = self
+            cancel.action = #selector(stop)
+            cancel.keyEquivalent = "\u{1b}"
+            cancel.keyEquivalentModifierMask = []
+            let actions = NSStackView(views: [NSView(), cancel, shortcut])
+            let stack = NSStackView(views: [step, instructions, actions])
+            actions.widthAnchor.constraint(equalTo: instructions.widthAnchor).isActive = true
+            stack.orientation = .vertical
+            stack.alignment = .leading
+            stack.spacing = 16
+            stack.edgeInsets = NSEdgeInsets(top: 20, left: 20, bottom: 20, right: 20)
+            installContent(stack, width: 420)
+            initialFirstResponder = shortcut
+            recalculateKeyViewLoop()
+        }
+
+        func show(_ permission: Permission) throws {
+            guard !cancelled else { throw SetupFailure.cancelled }
+            configure(permission)
+            if !isVisible {
+                layoutIfNeeded()
+                if let frame = screen?.visibleFrame {
+                    setFrameTopLeftPoint(NSPoint(x: frame.minX + 16, y: frame.maxY - 16))
+                }
+                makeKeyAndOrderFront(nil)
+                makeFirstResponder(nil)
+            }
+            announce("\(permission.step). \(title). Setup continues automatically after approval.")
+        }
+
+        func configure(_ permission: Permission) {
+            title = permission.title
+            step.stringValue = "\(permission.step) · Waiting for approval in the virtual Mac"
+            step.cell?.setAccessibilityLabel(step.stringValue)
+            instructions.stringValue =
+                permission.instruction
+                + "\n\nSetup continues automatically after approval. If the guide pauses after five minutes, choose Start Guide to continue."
+            shortcut.title =
+                supportsSettings || permission == .appleScript
+                ? permission.shortcut : "Check Again"
+            disableShortcut()
+            openSettings = false
+        }
+
+        func waitForApproval() async throws -> Bool {
+            guard !cancelled else { throw SetupFailure.cancelled }
+            launcher = nil
+            cancel.isEnabled = true
+            if !shortcut.isEnabled {
+                shortcut.isEnabled = true
+                if firstResponder === self { makeFirstResponder(shortcut) }
+            }
+            if !openSettings {
+                let timer = Task<Void, Never> { [pollInterval] in
+                    try? await Task.sleep(for: pollInterval)
+                }
+                delay = timer
+                await timer.value
+                delay = nil
+            }
+            guard !cancelled else { throw SetupFailure.cancelled }
+            defer { openSettings = false }
+            return openSettings
+        }
+
+        func update(_ update: Runtime.Update, process: Process) {
+            launcher = process
+            if case .progress(.updating, _) = update {
+                if cancel.isEnabled {
+                    announce("Updating the virtual Mac. Cancel is temporarily unavailable.")
+                }
+                cancel.isEnabled = false
+            } else {
+                cancel.isEnabled = true
+                if case .progress(.connecting, _) = update, !shortcut.isHidden {
+                    title = "Checking the connection to AccessLint…"
+                    step.stringValue = "Permissions verified"
+                    step.cell?.setAccessibilityLabel(step.stringValue)
+                    instructions.stringValue = "The service is starting on the virtual Mac."
+                    cancel.title = "Stop Waiting"
+                    initialFirstResponder = cancel
+                    makeFirstResponder(cancel)
+                    shortcut.isHidden = true
+                    announce("\(step.stringValue). \(title)")
+                }
+                if cancelled { stop() }
+            }
+        }
+
+        private func disableShortcut() {
+            if firstResponder === shortcut { makeFirstResponder(nil) }
+            shortcut.isEnabled = false
+        }
+
+        @objc private func openPane() {
+            openSettings = true
+            disableShortcut()
+            delay?.cancel()
+        }
+
+        @objc func stop() {
+            if !cancelled {
+                cancelled = true
+                title = "Canceling setup…"
+                announce(title)
+            }
+            delay?.cancel()
+            disableShortcut()
+            if cancel.isEnabled, let launcher, launcher.isRunning {
+                kill(launcher.processIdentifier, SIGUSR1)
+            }
+            cancel.isEnabled = false
+        }
+    }
+
+    @MainActor
+    final class PairingPanel: SetupWindow {
         private let pairing: Pairing
+        private let clipboard: NSPasteboard
+        private let openURL: (URL) -> Bool
         private let cancelButton: SetupButton
-        private let code = VerificationCodeField(labelWithString: "")
-        private let expiry = NSTextField(labelWithString: "")
+        private let instructions = NSTextField(
+            wrappingLabelWithString:
+                "Enter this code in AccessLint. Choose a workspace, name this Mac, and approve the websites you want to test."
+        )
+        private let code = NSTextField(labelWithString: "")
+        private let expiry = NSTextField(wrappingLabelWithString: "")
+        private let status = NSTextField(wrappingLabelWithString: "")
         private let copyButton = SetupButton(title: "Copy", target: nil, action: nil)
         private let openButton = SetupButton(title: "Open AccessLint", target: nil, action: nil)
         private var copiedChange: Int?
         private var expiration: Task<Void, Never>?
 
-        private final class VerificationCodeField: NSTextField {
-            override func accessibilityValue() -> String? {
-                stringValue.map(String.init).joined(separator: " ")
-            }
-        }
-
-        init(_ pairing: Pairing, cancel: NSButton) {
+        init(
+            _ pairing: Pairing, cancel: NSButton, clipboard: NSPasteboard = .general,
+            openURL: @escaping (URL) -> Bool = NSWorkspace.shared.open
+        ) {
+            self.clipboard = clipboard
+            self.openURL = openURL
             cancelButton = SetupButton(
                 title: "Cancel", target: cancel.target, action: cancel.action)
             self.pairing = pairing
             super.init()
             title = "Connect to AccessLint"
-            let instructions = NSTextField(
-                wrappingLabelWithString:
-                    "Enter this code in AccessLint. Choose a workspace, name this Mac, and approve the websites you want to test."
-            )
             let width: CGFloat = 390
             code.stringValue = pairing.userCode
             code.font = .monospacedSystemFont(ofSize: 26, weight: .medium)
-            code.setAccessibilityLabel("Verification code")
+            code.cell?.setAccessibilityLabel("Verification code")
+            code.cell?.setAccessibilityValue(
+                pairing.userCode.map(String.init).joined(separator: " "))
             copyButton.target = self
             copyButton.action = #selector(copyCode)
             copyButton.keyEquivalent = "c"
             copyButton.keyEquivalentModifierMask = .command
-            copyButton.setAccessibilityLabel("Copy verification code")
+            copyButton.cell?.setAccessibilityLabel("Copy verification code")
             expiry.stringValue =
                 "Expires at \(pairing.expiresAt.formatted(date: .omitted, time: .standard))"
-            expiry.textColor = .secondaryLabelColor
+            status.isHidden = true
             openButton.target = self
             openButton.action = #selector(openAccessLint)
             openButton.keyEquivalent = "\r"
@@ -647,13 +849,13 @@ private struct Runtime {
             cancelButton.keyEquivalentModifierMask = []
             let row = NSStackView(views: [code, copyButton])
             let actions = NSStackView(views: [NSView(), cancelButton, openButton])
-            let stack = NSStackView(views: [instructions, row, expiry, actions])
+            let stack = NSStackView(views: [instructions, row, expiry, status, actions])
             actions.widthAnchor.constraint(equalTo: instructions.widthAnchor).isActive = true
             stack.orientation = .vertical
             stack.alignment = .leading
             stack.spacing = 12
             stack.edgeInsets = NSEdgeInsets(top: 20, left: 20, bottom: 20, right: 20)
-            install(stack, instructions: instructions, width: width)
+            installContent(stack, width: width)
             expiration = Task { [weak self] in
                 try? await Task.sleep(for: .seconds(max(0, pairing.expiresAt.timeIntervalSinceNow)))
                 guard !Task.isCancelled else { return }
@@ -667,48 +869,56 @@ private struct Runtime {
 
         @objc private func copyCode() {
             guard pairing.expiresAt > Date.now else { return expire() }
-            let clipboard = NSPasteboard.general
             clipboard.prepareForNewContents(with: .currentHostOnly)
             if clipboard.setString(pairing.userCode, forType: .string) {
                 copiedChange = clipboard.changeCount
-                copyButton.title = "Copied"
-                announce("Verification code copied")
+                showStatus("Verification code copied.")
+            } else {
+                showStatus("Couldn’t copy the code. Enter it manually in AccessLint.")
             }
         }
 
         @objc private func openAccessLint() {
             guard pairing.expiresAt > Date.now else { return expire() }
-            if !NSWorkspace.shared.open(Pairing.approvalURL) {
-                expiry.stringValue = "Visit app.accesslint.com → Settings → Connect a Mac."
-                announce(expiry.stringValue)
+            if openURL(Pairing.approvalURL) {
+                status.isHidden = true
+            } else {
+                showStatus(
+                    "Couldn’t open AccessLint. Visit app.accesslint.com → Settings → Connect a Mac."
+                )
             }
         }
 
-        private func announce(_ message: String) {
-            NSAccessibility.post(
-                element: self, notification: .announcementRequested,
-                userInfo: [
-                    .announcement: message,
-                    .priority: NSAccessibilityPriorityLevel.medium.rawValue,
-                ])
+        private func showStatus(_ message: String) {
+            status.stringValue = message
+            status.isHidden = false
+            announce(message)
         }
 
         private func clearClipboard() {
-            if let copiedChange, NSPasteboard.general.changeCount == copiedChange {
-                NSPasteboard.general.clearContents()
+            if let copiedChange, clipboard.changeCount == copiedChange {
+                clipboard.clearContents()
             }
             copiedChange = nil
         }
 
-        private func expire() {
+        func expire() {
             guard copyButton.isEnabled else { return }
             clearClipboard()
             code.stringValue = ""
-            copyButton.isEnabled = false
-            openButton.isEnabled = false
-            expiry.stringValue = "This code has expired."
+            code.cell?.setAccessibilityValue(nil)
+            status.stringValue = ""
+            status.isHidden = true
             initialFirstResponder = cancelButton
             makeFirstResponder(cancelButton)
+            copyButton.isEnabled = false
+            openButton.isEnabled = false
+            code.isHidden = true
+            copyButton.isHidden = true
+            openButton.isHidden = true
+            instructions.isHidden = true
+            expiry.stringValue =
+                "This code has expired. Choose Try Again when prompted to get a new code."
             announce(expiry.stringValue)
         }
 
@@ -720,50 +930,57 @@ private struct Runtime {
     }
 
     @MainActor
-    private final class SetupPanel: SetupWindow {
-        private let indicator = NSProgressIndicator()
-        private let amount = NSTextField(labelWithString: "")
+    final class SetupPanel: SetupWindow {
+        private let activity = NSProgressIndicator()
+        private let download = NSProgressIndicator()
+        private let amount = NSTextField(wrappingLabelWithString: "")
         private let percentage = NSTextField(labelWithString: "")
         private let imageSize: Runtime.ImageSize?
         private let cancelButton = SetupButton(title: "Cancel", target: nil, action: nil)
         private var launcher: Process?
         private var retry: Task<Void, Never>?
+        private var waitingForIdle = false
         private var approval: PairingPanel?
         private(set) var cancelRequested = false
 
         init(imageSize: Runtime.ImageSize?) {
             self.imageSize = imageSize
-            let size = NSSize(width: 446, height: 86)
-            super.init(size: size)
-            let controls = NSView(frame: NSRect(origin: .zero, size: size))
-            controls.autoresizingMask = [.width, .minYMargin, .maxYMargin]
-            contentView?.addSubview(controls)
-            indicator.autoresizingMask = .width
-            amount.autoresizingMask = .width
-            percentage.autoresizingMask = .minXMargin
-            cancelButton.autoresizingMask = .minXMargin
-            title = "Checking the virtual Mac…"
-            indicator.frame = NSRect(x: 20, y: 33, width: 296, height: 20)
-            indicator.isIndeterminate = true
-            indicator.maxValue = 100
-            indicator.setAccessibilityLabel("Setup progress")
-            controls.addSubview(indicator)
-            indicator.startAnimation(nil)
-            amount.frame = NSRect(x: 20, y: 16, width: 225, height: 18)
-            amount.textColor = .secondaryLabelColor
-            percentage.frame = NSRect(x: 250, y: 16, width: 66, height: 18)
-            percentage.alignment = .right
-            percentage.font = .monospacedDigitSystemFont(ofSize: 13, weight: .medium)
-            controls.addSubview(amount)
-            controls.addSubview(percentage)
-            cancelButton.frame = NSRect(x: 334, y: 26, width: 98, height: 34)
+            super.init()
+            download.isIndeterminate = false
+            download.maxValue = 100
+            download.isHidden = true
+            percentage.isHidden = true
+            activity.isIndeterminate = true
+            setStatus("Checking the virtual Mac…")
+            NSWorkspace.shared.notificationCenter.addObserver(
+                self, selector: #selector(updateMotion(_:)),
+                name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
+            updateMotion()
+            percentage.font = .monospacedDigitSystemFont(
+                ofSize: NSFont.systemFontSize, weight: .medium)
+            percentage.cell?.setAccessibilityElement(false)
             cancelButton.target = self
             cancelButton.action = #selector(cancelSetup)
             cancelButton.keyEquivalentModifierMask = []
             cancelButton.keyEquivalent = "\u{1b}"
-            controls.addSubview(cancelButton)
-            center()
+            cancelButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+            let row = NSStackView(views: [activity, download, percentage, cancelButton])
+            row.spacing = 12
+            let stack = NSStackView(views: [row, amount])
+            row.widthAnchor.constraint(equalTo: amount.widthAnchor).isActive = true
+            stack.orientation = .vertical
+            stack.alignment = .leading
+            stack.edgeInsets = NSEdgeInsets(top: 20, left: 20, bottom: 20, right: 20)
+            installContent(stack, width: 406)
             initialFirstResponder = cancelButton
+        }
+
+        @objc private func updateMotion(_ notification: Notification? = nil) {
+            if activity.isHidden || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                activity.stopAnimation(nil)
+            } else {
+                activity.startAnimation(nil)
+            }
         }
 
         func dismiss() {
@@ -771,14 +988,17 @@ private struct Runtime {
             withdraw()
         }
 
-        func waitForIdle(_ reason: SetupFailure, menu: ApplicationMenu, updates: AppUpdates?) async
+        fileprivate func waitForIdle(
+            _ reason: SetupFailure, menu: ApplicationMenu, updates: AppUpdates?
+        ) async
             -> Bool
         {
             guard !cancelRequested else { return false }
             launcher = nil
-            title = reason.desktopTitle ?? "Waiting for the virtual Mac…"
-            indicator.setAccessibilityLabel(title)
-            amount.stringValue = "Checking again in a few seconds."
+            waitingForIdle = true
+            setStatus(
+                reason.desktopTitle ?? "Waiting for the virtual Mac…",
+                detail: "Checking again in a few seconds.")
             cancelButton.isEnabled = true
             cancelButton.title = "Later"
             let delay = Task<Void, Never> {
@@ -791,7 +1011,6 @@ private struct Runtime {
             await delay.value
             menu.checkForUpdates = nil
             retry = nil
-            amount.stringValue = ""
             if delay.isCancelled && !cancelRequested {
                 withdraw()
                 menu.cancelSetup = nil
@@ -826,31 +1045,45 @@ private struct Runtime {
             }
         }
 
+        private func setStatus(_ message: String, detail: String = "") {
+            amount.stringValue = detail
+            amount.cell?.setAccessibilityElement(!detail.isEmpty)
+            guard title != message else { return }
+            title = message
+            let indicator = download.isHidden ? activity : download
+            indicator.setAccessibilityLabel(message)
+            guard isKeyWindow else { return }
+            let includeDetail = download.isHidden && !detail.isEmpty
+            announce(includeDetail ? "\(message) \(detail)" : message)
+        }
+
         private func showProgress(_ step: Runtime.Step, diskPercent: Int?) {
-            cancelButton.isEnabled = step != .updating
+            if step == .checking, waitingForIdle { return }
+            waitingForIdle = false
+            cancelButton.title =
+                step == .provisioning || step == .connecting ? "Stop Waiting" : "Cancel"
+            if step == .updating {
+                cancelButton.isEnabled = false
+            } else if !cancelButton.isEnabled {
+                cancelButton.isEnabled = true
+                if firstResponder === self { makeFirstResponder(cancelButton) }
+            }
             if let diskPercent {
-                if indicator.isIndeterminate {
-                    indicator.stopAnimation(nil)
-                    indicator.isIndeterminate = false
-                    indicator.frame.origin.y = 42
-                    indicator.setAccessibilityLabel("macOS download")
+                if download.isHidden {
+                    activity.isHidden = true
+                    download.isHidden = false
+                    percentage.isHidden = false
+                    updateMotion()
                 }
-                title =
-                    diskPercent == 100
-                    ? "Finishing the download…" : "Downloading macOS…"
-                indicator.doubleValue = Double(diskPercent)
-                amount.stringValue = imageSize?.status(at: diskPercent) ?? "macOS disk image"
+                download.doubleValue = Double(diskPercent)
                 percentage.stringValue = "\(diskPercent)%"
+                download.setAccessibilityValueDescription(percentage.stringValue)
+                setStatus(
+                    diskPercent == 100 ? "Finishing the download…" : "Downloading macOS…",
+                    detail: imageSize?.status(at: diskPercent) ?? "macOS disk image")
                 return
             }
-            if !indicator.isIndeterminate {
-                indicator.isIndeterminate = true
-                indicator.frame.origin.y = 33
-                indicator.startAnimation(nil)
-                amount.stringValue = ""
-                percentage.stringValue = ""
-            }
-            title =
+            let message =
                 switch step {
                 case .creating: "Preparing macOS…"
                 case .starting: "Starting the virtual Mac…"
@@ -861,16 +1094,26 @@ private struct Runtime {
                 case .provisioning: "Mac approved. Setting up the connection…"
                 case .connecting: "Checking the connection to AccessLint…"
                 }
-            indicator.setAccessibilityLabel(title)
-            cancelButton.title =
-                step == .provisioning || step == .connecting ? "Stop Waiting" : "Cancel"
+            showActivity(
+                message,
+                detail: step == .updating ? "Setup can’t be canceled during this update." : "")
+        }
+
+        private func showActivity(_ message: String, detail: String = "") {
+            if activity.isHidden {
+                download.isHidden = true
+                percentage.isHidden = true
+                activity.isHidden = false
+                updateMotion()
+            }
+            setStatus(message, detail: detail)
         }
 
         private var stopWaiting: (() -> Void)?
 
         func showStopping(stopWaiting: @escaping () -> Void) {
             self.stopWaiting = stopWaiting
-            title = "Stopping the virtual Mac…"
+            setStatus("Stopping the virtual Mac…")
             cancelButton.title = "Stop Waiting"
             cancelButton.action = #selector(endWait)
             makeKeyAndOrderFront(nil)
@@ -895,7 +1138,7 @@ private struct Runtime {
                 makeKeyAndOrderFront(nil)
             }
             cancelButton.isEnabled = false
-            title = "Canceling setup…"
+            showActivity("Canceling setup…")
             interruptLauncher()
         }
 
@@ -905,14 +1148,11 @@ private struct Runtime {
             }
         }
     }
-
-    @MainActor
-    private final class SetupButton: NSButton {
-        override var acceptsFirstResponder: Bool { isEnabled }
-    }
 #endif
 
-@main
+#if !SETUP_TESTS
+    @main
+#endif
 @MainActor
 private enum HostedSetup {
     #if PROBE
@@ -920,13 +1160,31 @@ private enum HostedSetup {
             alarm(10)
             do {
                 let (runtime, operation) = try await probe()
-                let outcome = try await runtime.run(
+                var outcome = try await runtime.run(
                     operation,
                     retryWhenBusy: { _ in true },
                     update: { update, _ in
                         if case .pairing = update { print("pairing") }
                     }
                 )
+                if case .permissionRequired(let first) = outcome,
+                    let script = ProcessInfo.processInfo.environment["GUIDE_ACTIONS"]
+                {
+                    var actions = script.split(separator: " ").makeIterator()
+                    outcome = try await runtime.guidePermissions(
+                        from: first, after: operation.recheck(),
+                        show: { print($0.rawValue) },
+                        waitForApproval: {
+                            switch actions.next() {
+                            case "poll": return false
+                            case "settings": return true
+                            case "cancel": throw SetupFailure.cancelled
+                            default: throw SetupFailure.invalidArguments
+                            }
+                        },
+                        update: { _, _ in })
+                    guard actions.next() == nil else { throw SetupFailure.invalidArguments }
+                }
                 switch outcome {
                 case .sync(let state): print(state.rawValue)
                 case .permissionRequired(let permission): print(permission.rawValue)
@@ -949,6 +1207,9 @@ private enum HostedSetup {
             let runtime = try Runtime(root: URL(filePath: path), build: build)
             let operation: Operation
             switch arguments.popFirst() {
+            case "download-details" where arguments.isEmpty:
+                print(runtime.downloadDetails)
+                exit(0)
             case "stop" where arguments.isEmpty:
                 exit(await runtime.stopVirtualMac() ? 0 : 1)
             case "sync":
@@ -969,7 +1230,7 @@ private enum HostedSetup {
                         guard let name = arguments.popFirst(),
                             let permission = Permission(rawValue: name)
                         else { throw SetupFailure.invalidArguments }
-                        sync = sync.recheck(request: permission)
+                        sync = sync.recheck(.request(permission))
                     }
                 }
                 operation = sync
@@ -979,7 +1240,7 @@ private enum HostedSetup {
             case "authorize":
                 guard let name = arguments.popFirst(), let permission = Permission(rawValue: name)
                 else { throw SetupFailure.invalidArguments }
-                operation = .authorize(permission)
+                operation = .permission(.request(permission))
             default: throw SetupFailure.invalidArguments
             }
             guard arguments.isEmpty else { throw SetupFailure.invalidArguments }
@@ -1110,8 +1371,8 @@ private enum HostedSetup {
             }
         }
 
-        private static func confirmDownload(_ image: Runtime.ImageSize?) async -> Bool {
-            let size = image?.downloadDescription ?? "The download is tens of gigabytes."
+        private static func confirmDownload(_ runtime: Runtime) async -> Bool {
+            let image = runtime.imageSize
             while !menu.quitRequested {
                 let capacity = DownloadCapacity(
                     downloadBytes: image?.downloadBytes, diskBytes: image?.uncompressedDiskBytes,
@@ -1120,8 +1381,7 @@ private enum HostedSetup {
                 switch capacity {
                 case .sufficient:
                     return await ask(
-                        "Download macOS virtual machine?",
-                        "Screen Reader Lab will install a macOS virtual machine on this device so that VoiceOver can run in an isolated environment.\n\n\(size)",
+                        "Download macOS virtual machine?", runtime.downloadDetails,
                         "Download", "Cancel") == .alertFirstButtonReturn
                 case .low(let available):
                     let free = available.formatted(.byteCount(style: .decimal))
@@ -1132,7 +1392,8 @@ private enum HostedSetup {
                         "Screen Reader Lab couldn’t confirm there’s enough space. Check storage on this Mac before downloading."
                 }
                 switch await ask(
-                    "Check storage before downloading macOS", "\(size)\n\n\(warning)",
+                    "Check storage before downloading macOS",
+                    "\(warning)\n\n\(runtime.downloadDetails)",
                     "Check Again", "Download Anyway", "Cancel")
                 {
                 case .alertFirstButtonReturn: continue
@@ -1146,10 +1407,18 @@ private enum HostedSetup {
         private static func finishSetup(_ runtime: Runtime) async throws {
             var operation = Operation.sync(.inspect)
             var pairingAgain = false
+            var guide: Permission?
             while true {
                 let outcome: Runtime.Outcome
+                let guiding = guide != nil
                 do {
-                    outcome = try await run(runtime, operation)
+                    if let permission = guide {
+                        guide = nil
+                        outcome = try await guidePermissions(
+                            runtime, from: permission, after: operation)
+                    } else {
+                        outcome = try await run(runtime, operation)
+                    }
                 } catch SetupFailure.creationFailed where operation == .setup {
                     guard
                         await ask(
@@ -1167,7 +1436,9 @@ private enum HostedSetup {
                             == .alertFirstButtonReturn
                     else { return }
                     continue
-                } catch let failure as SetupFailure where operation == .connect || operation.isSync
+                } catch let failure as SetupFailure
+                    where operation == .connect || operation.isSync
+                    || failure == .permissionCheckFailed
                 {
                     guard await retryConnection(failure) else { return }
                     if failure == .pairingRevoked {
@@ -1179,7 +1450,7 @@ private enum HostedSetup {
                 }
                 switch outcome {
                 case .sync(.absent):
-                    guard await confirmDownload(runtime.imageSize) else { return }
+                    guard await confirmDownload(runtime) else { return }
                     operation = .setup
                 case .sync(.stopped):
                     guard
@@ -1203,13 +1474,16 @@ private enum HostedSetup {
                 case .sync(.busy):
                     return
                 case .permissionRequired(let permission):
-                    let request =
-                        permission == .appleScript ? "Open VoiceOver Utility" : "Request Access"
+                    operation = operation.recheck()
                     switch await ask(
-                        permission.title, permission.instruction, request, "Check Again", "Cancel")
+                        guiding
+                            ? "Permission guide paused after five minutes"
+                            : "Finish setup on the virtual Mac",
+                        "\(permission.title)\n\nChoose Start Guide to review the permissions \(observerName) still needs. Approve each request inside the virtual Mac. Setup continues automatically after each approval.",
+                        "Start Guide", "Check Again", "Cancel")
                     {
-                    case .alertFirstButtonReturn: operation = operation.recheck(request: permission)
-                    case .alertSecondButtonReturn: operation = operation.recheck()
+                    case .alertFirstButtonReturn: guide = permission
+                    case .alertSecondButtonReturn: continue
                     default: return
                     }
                 case .verified:
@@ -1275,6 +1549,25 @@ private enum HostedSetup {
                     "Couldn’t connect to AccessLint", failure.guidance, "Try Again", "Cancel")
                     == .alertFirstButtonReturn
             }
+        }
+
+        private static func guidePermissions(
+            _ runtime: Runtime, from first: Permission, after operation: Operation
+        ) async throws -> Runtime.Outcome {
+            guard !menu.quitRequested else { throw SetupFailure.cancelled }
+            let panel = PermissionPanel(
+                supportsSettings: runtime.supportsPermissionSettings,
+                pollInterval: operation.isSync ? .seconds(5) : .seconds(2))
+            menu.cancelSetup = panel.stop
+            defer {
+                menu.cancelSetup = nil
+                panel.withdraw()
+            }
+            let result = try await runtime.guidePermissions(
+                from: first, after: operation, show: panel.show,
+                waitForApproval: panel.waitForApproval, update: panel.update)
+            guard !panel.cancelled else { throw SetupFailure.cancelled }
+            return result
         }
 
         private static func run(_ runtime: Runtime, _ operation: Operation) async throws

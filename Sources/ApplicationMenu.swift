@@ -129,37 +129,70 @@ final class ApplicationMenu: NSObject, NSApplicationDelegate, NSMenuItemValidati
 }
 
 @MainActor
-private final class SettingsWindow: NSWindow {
+final class SetupButton: NSButton {
+    override var acceptsFirstResponder: Bool { isEnabled }
+}
+
+@MainActor
+class AppWindow: NSWindow {
+    init() {
+        super.init(
+            contentRect: .zero, styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            backing: .buffered, defer: false)
+        isReleasedWhenClosed = false
+    }
+
+    func installContent(_ stack: NSStackView, width: CGFloat) {
+        let padding = stack.edgeInsets.left + stack.edgeInsets.right
+        for case let field as NSTextField in stack.arrangedSubviews {
+            field.setContentCompressionResistancePriority(.required, for: .vertical)
+            field.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -padding).isActive =
+                true
+        }
+        guard let contentView else { return }
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: contentView.topAnchor),
+            stack.bottomAnchor.constraint(lessThanOrEqualTo: contentView.bottomAnchor),
+            stack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            stack.widthAnchor.constraint(greaterThanOrEqualToConstant: width + padding),
+        ])
+        contentMinSize = NSSize(width: width + padding, height: stack.fittingSize.height)
+        setContentSize(contentMinSize)
+        center()
+    }
+}
+
+@MainActor
+final class SettingsWindow: AppWindow {
     private let updates: (any UpdatePreferences)?
-    private let automatic = NSButton(
+    private let automatic = SetupButton(
         checkboxWithTitle: "Automatically check for updates", target: nil, action: nil)
     private let storage = URL.applicationSupportDirectory.appending(
         path: "AccessLint/VoiceOverVM/hosted", directoryHint: .isDirectory)
-    private let reveal = NSButton(title: "Show Storage in Finder", target: nil, action: nil)
+    private let reveal = SetupButton(title: "Show Storage in Finder", target: nil, action: nil)
 
     init(updates: (any UpdatePreferences)?) {
         self.updates = updates
-        super.init(
-            contentRect: .zero, styleMask: [.titled, .closable, .miniaturizable],
-            backing: .buffered, defer: false)
+        super.init()
         title = "Settings"
-        isReleasedWhenClosed = false
         let stack = NSStackView()
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 8
         stack.edgeInsets = NSEdgeInsets(top: 20, left: 20, bottom: 20, right: 20)
-        let width: CGFloat = 410
         func section(_ title: String, _ detail: String) {
             if let previous = stack.arrangedSubviews.last {
                 stack.setCustomSpacing(20, after: previous)
             }
             let heading = NSTextField(labelWithString: title)
             heading.font = .boldSystemFont(ofSize: NSFont.systemFontSize)
+            heading.cell?.setAccessibilityRole(.headingRole)
+            heading.cell?.setAccessibilityLabel(title)
             stack.addArrangedSubview(heading)
             let text = NSTextField(wrappingLabelWithString: detail)
-            text.preferredMaxLayoutWidth = width
-            text.widthAnchor.constraint(equalToConstant: width).isActive = true
             stack.addArrangedSubview(text)
         }
         section(
@@ -184,10 +217,9 @@ private final class SettingsWindow: NSWindow {
         } else {
             section("App updates", "This build doesn’t include an update feed.")
         }
-        contentView = stack
-        setContentSize(NSSize(width: width + 40, height: stack.fittingSize.height))
+        installContent(stack, width: 410)
+        initialFirstResponder = reveal
         recalculateKeyViewLoop()
-        center()
     }
 
     func show() {
